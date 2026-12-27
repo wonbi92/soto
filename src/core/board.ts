@@ -71,19 +71,14 @@ export function hasMove(board: readonly Kind[], bridges = false): boolean {
 
 export const drawOrb = (seed: number, index: number): Kind => randomInt(seed, 'orb', index, KINDS.length) as Kind;
 
-/**
- * Removes the path, lets orbs fall and fills from the top, column by column, lowest gap first.
- * The first `dye.count` new orbs take the luck `dye.kind`; the stream moves on all the same.
- */
+/** Removes the path, lets orbs fall and fills from the top, column by column, lowest gap first. */
 export function refill(
   board: readonly Kind[],
   path: readonly number[],
   seed: number,
   drawn: number,
-  dye: { kind: Kind; count: number } = { kind: 0, count: 0 },
 ): { board: Kind[]; falls: number[]; drawn: number } {
   const gone = new Set(path);
-  let dyed = dye.count;
   const next = [...board];
   const falls = board.map(() => 0);
   for (let col = 0; col < COLS; col++) {
@@ -97,7 +92,7 @@ export function refill(
     }
     const gaps = to + 1;
     for (; to >= 0; to--) {
-      next[to * COLS + col] = dyed-- > 0 ? dye.kind : drawOrb(seed, drawn);
+      next[to * COLS + col] = drawOrb(seed, drawn);
       drawn++;
       falls[to * COLS + col] = gaps;
     }

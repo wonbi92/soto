@@ -14,60 +14,72 @@ export interface CharmState {
   id: string;
   /** Grows by one each time the same charm is taken again. */
   level: number;
-  /** The grown value; stays at its start for charms that do not grow. */
+  /** What it has grown by firing; 0 for charms that do not grow. */
   value: number;
 }
 
-/** `dye` colours orbs that are about to fall in. */
-export type Op = 'points' | 'mult' | 'times' | 'coins' | 'dye';
+/** Which number a charm changes. `again` fires another charm once more, `bridge` lets health orbs link with every luck. */
+export type Op = 'points' | 'mult' | 'times' | 'coins' | 'again' | 'bridge';
 
-/** What a charm can see at the moment it fires. */
-export interface FireContext {
-  kind: Kind;
-  /** Orbs in the path. */
-  count: number;
-  /** Health orbs in the path. */
-  health: number;
-  prevKind: Kind | null;
-  /** Steps the spirit has left, before this move, and steps it has already taken. */
-  steps: number;
-  taken: number;
-  /** Coins at this moment, with what earlier charms of the same move brought in. */
-  coins: number;
-  /** Coins spent during this night. */
-  spent: number;
-  /** Lucks of the owned charms, slot by slot. */
-  charmKinds: readonly Kind[];
-  /** This charm's level, with what its neighbours add. */
-  level: number;
-  /** This charm's grown value, already grown for this firing. */
-  value: number;
-  /** How many times charms have fired earlier in this move. */
-  fired: number;
-}
+/** The one thing a charm waits for. All of these can be seen on the screen. */
+export type Trigger =
+  /** Per linked orb of a luck. */
+  | { on: 'orbs'; kind: Kind }
+  /** Linking a luck at all. */
+  | { on: 'luck'; kind: Kind }
+  /** Per linked orb of any luck. */
+  | { on: 'every' }
+  | { on: 'length'; min: number }
+  /** The same luck as the move before. */
+  | { on: 'same' }
+  /** Per coin held. */
+  | { on: 'coins' }
+  | { on: 'rich'; min: number }
+  /** The spirit stands one step before the gate. */
+  | { on: 'last' }
+  /** Per step the spirit has taken. */
+  | { on: 'steps' }
+  /** Per charm to the left. */
+  | { on: 'left' }
+  /** The next charm to the right. */
+  | { on: 'right' }
+  /** The leftmost charm. */
+  | { on: 'first' }
+  /** Per health orb that links other lucks. */
+  | { on: 'bridge' };
 
+/** Why a charm does not fire for a path. */
+export type Miss =
+  | { why: 'luck'; kind: Kind }
+  | { why: 'length'; need: number; have: number }
+  | { why: 'coins'; need: number; have: number }
+  | { why: 'same'; prev: Kind | null }
+  | { why: 'last' }
+  | { why: 'steps' }
+  | { why: 'left' }
+  | { why: 'right' }
+  /** The charm it would repeat does not fire either. */
+  | { why: 'quiet' }
+  /** It is the leftmost charm itself. */
+  | { why: 'self' }
+  | { why: 'bridge' };
+
+/** One trigger, one effect. */
 export interface CharmDef {
   id: string;
   name: string;
-  seal: string;
-  kind: Kind;
-  /** One sentence for a level. The parts in [brackets] are the numbers a level raises. */
-  text: (level: number) => string;
-  start: number;
-  /** Growth applied each time it fires, before its effect is read. */
-  grow?: (c: FireContext) => number;
-  /** Growth per level when a spirit is banished on its last step. */
-  growOnLastStep?: boolean;
-  /** How the grown value is shown on the slip. */
-  shows?: 'mult' | 'times';
-  /** Makes health orbs link with every luck. */
-  bridges?: boolean;
-  /** Can be offered before the first spirit, because it works alone. */
+  trigger: Trigger;
+  op: Op;
+  /** The number on a fresh slip. */
+  base: number;
+  /** What each further level adds to it; 0 means the charm cannot be upgraded and is not offered again. */
+  up: number;
+  /** What a move in which it fired adds to it afterwards. */
+  grow?: number;
+  /** One short line for the number that applies now. */
+  text: (amount: number) => string;
+  /** Can be offered before the first spirit, if the board has a move that fires it. */
   opener?: boolean;
-  effect:
-    | { op: Op; value: (c: FireContext) => number }
-    /** Adds to the multiplier and fires the charm in another slot once more. Never another charm of this sort. */
-    | { op: 'again'; mult: (level: number) => number; target: (slot: number) => number };
 }
 
 export interface SpiritDef {
@@ -80,27 +92,32 @@ export interface Fire {
   slot: number;
   /** The slot of the charm that made this one fire again, or null for its own turn. */
   via: number | null;
-  op: Op | 'again';
+  op: Op;
+  /** The number on the slip as it fired. */
+  amount: number;
+  /** How many times the trigger counted; 1 for a plain condition. */
+  units: number;
+  /** What was applied: units × amount for a sum, the amount itself otherwise. */
   value: number;
-  /** Running numbers right after this firing. */
+  /** Running numbers right before and after this firing. */
+  before: { points: number; mult: number; coins: number };
   points: number;
   mult: number;
   coins: number;
-  /** The charm's grown value after this firing. */
-  grown: number;
 }
 
 export interface Breakdown {
   kind: Kind;
   count: number;
+  health: number;
   basePoints: number;
   fires: Fire[];
+  /** For each slot that stays quiet, why. */
+  misses: (Miss | null)[];
   points: number;
   mult: number;
   total: number;
   coins: number;
-  /** How many of the orbs that fall in next take the luck of this move. */
-  dye: number;
   /** Grown values of all charms after the move. */
   values: number[];
 }
@@ -139,7 +156,6 @@ export interface GameState {
   steps: number;
   charms: CharmState[];
   coins: number;
-  spent: number;
   prevKind: Kind | null;
   moves: number;
   stall: Stall | null;
@@ -160,7 +176,6 @@ export type GameEvent =
   | { type: 'hit'; from: number; to: number }
   | { type: 'stepped'; steps: number }
   | { type: 'banished'; spirit: number; coins: number; stepsLeft: number }
-  | { type: 'grew'; slot: number; value: number }
   /** For each cell, how many rows its orb fell. */
   | { type: 'refilled'; falls: number[] }
   | { type: 'shuffled' }

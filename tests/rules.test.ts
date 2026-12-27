@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { CHARMS, CHARM_BY_ID, SPIRITS } from '../src/content';
 import {
-  CELLS, CHARM_PRICE, COLS, LEAVE_COINS, ROWS, createGame, hasMove, isPath, levelsOf, longestPaths, pathKind, priceNow, refill, rerollCost,
-  reshuffle, scoreChain, scoreMove, step,
+  CELLS, CHARM_PRICE, COLS, LEAVE_COINS, ROWS, amountOf, createGame, hasMove, isPath, longestPaths, pathKind, priceNow, refill, rerollCost,
+  reshuffle, scoreChain, scoreMove, scorePath, step,
   type Action, type CharmState, type GameState, type Kind,
 } from '../src/core';
 
@@ -12,7 +12,7 @@ const [LOVE, WEALTH, STUDY, HEALTH, WARD] = [0, 1, 2, 3, 4] as const;
 const row = (...ids: string[]): CharmState[] =>
   ids.map((text) => {
     const [id, level] = text.split(':');
-    return { id: id!, level: Number(level ?? 1), value: CHARM_BY_ID[id!]!.start };
+    return { id: id!, level: Number(level ?? 1), value: 0 };
   });
 /** On the path, past the opening stall. */
 const at = (ids: string[], more: Partial<GameState> = {}): GameState => ({
@@ -53,7 +53,7 @@ describe('paths', () => {
     mixed[2] = WARD;
     expect(isPath(mixed, [0, 1, 2], true)).toBe(false);
     const s = at(['bridge'], { board: mixed });
-    expect(scoreMove({ ...s, board: mixed.map((k, i) => (i === 2 ? LOVE : k)) }, [0, 1, 2])).toMatchObject({ kind: LOVE, count: 3, points: 40 });
+    expect(scoreMove({ ...s, board: mixed.map((k, i) => (i === 2 ? LOVE : k)) }, [0, 1, 2])).toMatchObject({ kind: LOVE, count: 3, health: 1, points: 30 });
   });
 });
 
@@ -62,29 +62,30 @@ describe('each charm', () => {
     ['tie', LOVE, 4, {}, [40, 9, 360]],
     ['tie:3', LOVE, 4, {}, [40, 25, 1000]],
     ['tie', WARD, 4, {}, [40, 1, 40]],
+    ['vigor', HEALTH, 3, {}, [90, 1, 90]],
+    ['vigor', LOVE, 3, {}, [30, 1, 30]],
+    ['purse', WEALTH, 3, {}, [30, 1, 30]],
+    ['scholar', STUDY, 5, {}, [50, 9, 450]],
+    ['scholar', LOVE, 3, {}, [30, 1, 30]],
+    ['shield', WARD, 3, {}, [30, 3, 90]],
+    ['shield:2', WARD, 3, {}, [30, 4, 120]],
+    ['every', WEALTH, 5, {}, [50, 6, 300]],
+    ['long', LOVE, 5, {}, [50, 1, 50]],
+    ['long', LOVE, 6, {}, [60, 3, 180]],
     ['devoted', WARD, 3, { prevKind: WARD }, [30, 2, 60]],
     ['devoted', LOVE, 3, { prevKind: null }, [30, 1, 30]],
-    ['dye', LOVE, 3, {}, [30, 1, 30]],
-    ['kin', LOVE, 3, {}, [30, 2, 60]],
-    ['kin', WARD, 3, {}, [30, 1, 30]],
-    ['purse', WEALTH, 3, {}, [30, 1, 30]],
+    ['bridge', HEALTH, 3, {}, [30, 1, 30]],
     ['fortune', LOVE, 3, { coins: 8 }, [70, 1, 70]],
-    ['granary', LOVE, 3, { coins: 14 }, [30, 1, 30]],
-    ['granary', LOVE, 3, { coins: 30 }, [30, 3, 90]],
-    ['spender', LOVE, 3, { spent: 9 }, [30, 10, 300]],
-    ['echo', LOVE, 3, {}, [30, 3, 90]],
-    ['shadow:2', LOVE, 3, {}, [30, 5, 150]],
-    ['scholar', STUDY, 3, {}, [30, 4, 120]],
-    ['scholar', LOVE, 3, {}, [30, 1, 30]],
-    ['snowball', LOVE, 3, {}, [30, 1, 30]],
-    ['long', LOVE, 6, {}, [60, 1, 60]],
-    ['long', LOVE, 7, {}, [70, 3, 210]],
-    ['beyond', LOVE, 5, {}, [50, 7, 350]],
-    ['bridge', HEALTH, 3, {}, [60, 1, 60]],
-    ['brink', LOVE, 3, { steps: 1 }, [30, 4, 120]],
+    ['granary', LOVE, 3, { coins: 19 }, [30, 1, 30]],
+    ['granary', LOVE, 3, { coins: 20 }, [30, 3, 90]],
+    ['brink', LOVE, 3, { steps: 1 }, [30, 3, 90]],
     ['brink', LOVE, 3, { steps: 2 }, [30, 1, 30]],
+    ['nerve', LOVE, 3, { steps: 1 }, [30, 2, 60]],
     ['patience', LOVE, 3, { steps: 3 }, [30, 7, 210]],
-    ['nerve', LOVE, 3, {}, [30, 2, 60]],
+    ['patience', LOVE, 3, { steps: 5 }, [30, 1, 30]],
+    ['echo', LOVE, 3, {}, [30, 1, 30]],
+    ['shadow', LOVE, 3, {}, [30, 1, 30]],
+    ['line', LOVE, 3, {}, [30, 1, 30]],
   ];
   it.each(cases)('%s with luck %i × %i %j', (id, kind, count, more, expected) => {
     expect(score([id], kind, count, more)).toEqual(expected);
@@ -92,101 +93,121 @@ describe('each charm', () => {
   it('covers every charm', () => {
     expect([...new Set(cases.map((c) => c[0].split(':')[0]))].sort()).toEqual(CHARMS.map((c) => c.id).sort());
   });
-  it('says what it does: the sentence holds the number that is applied', () => {
-    expect(CHARM_BY_ID.tie!.text(3)).toContain('[6]');
-    expect(CHARM_BY_ID.brink!.text(2)).toContain('[5]를');
-    expect(CHARM_BY_ID.devoted!.text(2)).toContain('[3]을');
+  it('says its whole rule in one short line that holds the number that is applied', () => {
+    for (const def of CHARMS) {
+      const amount = def.base + def.up;
+      expect(def.text(amount).length, def.name).toBeLessThanOrEqual(20);
+      if (def.op !== 'again' && def.op !== 'bridge') expect(def.text(amount)).toMatch(new RegExp(`[+×]${amount}$`));
+    }
   });
   it('purse brings coins that charms to its right already count', () => {
-    expect(chain(['purse'], WEALTH, 3, { coins: 3 }).coins).toBe(5);
-    expect(score(['purse', 'tie', 'fortune'], WEALTH, 3, { coins: 3 })[0]).toBe(55);
-    expect(score(['fortune', 'tie', 'purse'], WEALTH, 3, { coins: 3 })[0]).toBe(45);
-  });
-  it('dye colours the first orbs that fall in, and the orbs after them stay what they were', () => {
-    const s = at(['dye']);
-    const path = firstPath(s);
-    const plain = refill(s.board, path, s.seed, s.drawn);
-    const dyed = must(s, { type: 'move', path }).state;
-    const kind = s.board[path[0]!]!;
-    const fresh = plain.falls.flatMap((f, cell) => (f > Math.floor(cell / COLS) ? [cell] : []));
-    expect(fresh).toHaveLength(3);
-    expect(fresh.filter((c) => dyed.board[c] === kind).length).toBeGreaterThanOrEqual(2);
-    expect(dyed.drawn).toBe(plain.drawn);
+    expect(chain(['purse'], WEALTH, 3, { coins: 3 }).coins).toBe(6);
+    expect(score(['purse', 'fortune'], WEALTH, 3, { coins: 3 })[0]).toBe(60);
+    expect(score(['fortune', 'purse'], WEALTH, 3, { coins: 3 })[0]).toBe(45);
   });
 });
 
-describe('order, repeats and sets', () => {
+describe('order, repeats and reasons', () => {
   it('adding before multiplying beats the reverse', () => {
     const last = { steps: 1 } as const;
-    expect(score(['tie', 'brink'], LOVE, 3, last)[1]).toBe(7 * 4);
-    expect(score(['brink', 'tie'], LOVE, 3, last)[1]).toBe(4 + 6);
+    expect(score(['tie', 'brink'], LOVE, 3, last)[1]).toBe(7 * 3);
+    expect(score(['brink', 'tie'], LOVE, 3, last)[1]).toBe(3 + 6);
   });
   it('echo fires its right neighbour twice, shadow the leftmost one', () => {
-    expect(score(['echo', 'brink'], LOVE, 3, { steps: 1 })[1]).toBe(3 * 4 * 4);
-    expect(score(['brink', 'shadow'], LOVE, 3, { steps: 1 })[1]).toBe((4 + 2) * 4);
+    expect(score(['echo', 'brink'], LOVE, 3, { steps: 1 })[1]).toBe(3 * 3);
+    expect(score(['brink', 'tie', 'shadow'], LOVE, 3, { steps: 1 })[1]).toBe((3 + 6) * 3);
     const { fires } = chain(['echo', 'brink'], LOVE, 3, { steps: 1 });
     expect(fires.map((f) => [f.slot, f.via, f.op])).toEqual([[0, null, 'again'], [1, 0, 'times'], [1, null, 'times']]);
   });
-  it('repeating charms do not repeat each other', () => {
-    expect(chain(['echo', 'shadow'], LOVE, 3).fires.map((f) => f.slot)).toEqual([0, 1]);
+  it('repeating charms repeat each other too, and never loop', () => {
+    expect(chain(['tie', 'echo', 'shadow'], LOVE, 3).fires.map((f) => [f.slot, f.via])).toEqual([[0, null], [1, null], [2, 1], [0, 2], [2, null], [0, 2]]);
+    expect(chain(['echo', 'shadow'], LOVE, 3).fires).toEqual([]);
   });
-  it('growth happens at every firing', () => {
-    const b = chain(['echo', 'tie', 'scholar', 'dye', 'purse'], STUDY, 3);
-    expect(b.values[2]).toBe(3);
-    expect(chain(['scholar', 'tie', 'shadow'], STUDY, 3).values[0]).toBe(6);
+  it('line counts the slips to its left', () => {
+    expect(score(['fortune', 'devoted', 'line'], LOVE, 3)[1]).toBe(1 + 2 * 3);
   });
-  it('snowball counts earlier firings; kin counts charms of the luck just linked', () => {
-    expect(score(['nerve', 'tie', 'snowball'], LOVE, 3)[1]).toBe(2 + 6 + 3 * 2);
-    expect(score(['tie', 'echo', 'kin'], LOVE, 3)[1]).toBe((1 + 6 + 2) * 4 * 4);
+  it('a charm grows once per move in which it fired, however often it fired', () => {
+    const { grow } = CHARM_BY_ID.scholar!;
+    expect(chain(['echo', 'scholar', 'tie'], STUDY, 3).values).toEqual([0, grow, 0]);
+    expect(chain(['echo', 'scholar', 'tie'], LOVE, 3).values).toEqual([0, 0, 0]);
+    expect(amountOf({ id: 'scholar', level: 2, value: 5 })).toBe(CHARM_BY_ID.scholar!.base + CHARM_BY_ID.scholar!.up + 5);
   });
-  it('neighbours of one luck raise each other by a level', () => {
-    expect(levelsOf(row('tie', 'kin', 'dye', 'echo', 'devoted'))).toEqual([2, 3, 2, 1, 1]);
-    expect(levelsOf(row('tie:2', 'echo', 'kin'))).toEqual([2, 1, 1]);
-    expect(score(['tie', 'dye'], LOVE, 3)[1]).toBe(1 + 12);
-    expect(score(['tie', 'echo', 'dye'], LOVE, 3)[1]).toBe(1 + 6 + 2);
+  it('every slip either fires or says why not', () => {
+    const b = chain(['tie', 'long', 'granary', 'devoted', 'brink'], WARD, 4, { coins: 9, prevKind: LOVE });
+    expect(b.fires).toEqual([]);
+    expect(b.misses).toEqual([
+      { why: 'luck', kind: LOVE }, { why: 'length', need: 6, have: 4 }, { why: 'coins', need: 20, have: 9 }, { why: 'same', prev: LOVE }, { why: 'last' },
+    ]);
+    expect(chain(['shadow', 'patience', 'bridge', 'echo'], LOVE, 3).misses.map((m) => m!.why)).toEqual(['self', 'steps', 'bridge', 'right']);
+    expect(chain(['echo', 'tie'], WARD, 3).misses.map((m) => m!.why)).toEqual(['quiet', 'luck']);
+    expect(chain(['line'], WARD, 3).misses.map((m) => m!.why)).toEqual(['left']);
+  });
+  it('each firing carries its arithmetic, and the running numbers join up', () => {
+    const b = chain(['tie', 'vigor', 'patience', 'echo', 'brink'], LOVE, 4, { steps: 1 });
+    expect(b.fires[0]).toMatchObject({ units: 4, amount: 2, value: 8, before: { mult: 1 }, mult: 9 });
+    let now = { points: b.basePoints, mult: 1, coins: 0 };
+    for (const f of b.fires) {
+      expect(f.before).toEqual(now);
+      now = { points: f.points, mult: f.mult, coins: f.coins };
+    }
+    expect(now).toEqual({ points: b.points, mult: b.mult, coins: b.coins });
+  });
+  it('slips answer from the first orb on', () => {
+    const s = at(['tie']);
+    const cell = s.board.indexOf(LOVE);
+    expect(scorePath(s, [cell]).fires).toHaveLength(1);
+    expect(scoreMove(s, [cell])).toBeNull();
   });
 });
 
 describe('the stall', () => {
-  it('opens before the first spirit with three charms that work alone', () => {
+  it('opens before the first spirit with three charms, each firing on some ordinary first move', () => {
     for (let seed = 1; seed < 40; seed++) {
-      const s = createGame(seed);
+      const s: GameState = createGame(seed);
       expect(s).toMatchObject({ status: 'stall', spirit: 0, charms: [] });
       expect(new Set(s.stall!.offer).size).toBe(3);
-      expect(s.stall!.offer.every((id) => CHARM_BY_ID[id!]!.opener)).toBe(true);
+      const again = must(s, { type: 'reroll' }).state;
+      for (const state of [s, again]) {
+        expect(state.stall!.offer).toHaveLength(3);
+        state.stall!.offer.forEach((_, index) => {
+          const ready = must(must(state, { type: 'take', index }).state, { type: 'leave' }).state;
+          const best = Math.max(...longestPaths(ready.board).map((p) => scoreMove(ready, p.slice(0, 3))?.total ?? 0));
+          expect(best).toBeGreaterThan(30);
+        });
+      }
     }
   });
   it('gives one charm free and sells the others', () => {
     const s = { ...createGame(1), coins: CHARM_PRICE };
     expect(priceNow(s)).toBe(0);
     const one = must(s, { type: 'take', index: 1 }).state;
-    expect([one.coins, one.spent, priceNow(one), one.stall!.offer[1]]).toEqual([CHARM_PRICE, 0, CHARM_PRICE, null]);
+    expect([one.coins, priceNow(one), one.stall!.offer[1]]).toEqual([CHARM_PRICE, CHARM_PRICE, null]);
     expect(step(one, { type: 'take', index: 1 }).error).toBe('bad-slot');
     const two = must(one, { type: 'take', index: 0 }).state;
-    expect([two.coins, two.spent, two.charms.length]).toEqual([0, CHARM_PRICE, 2]);
+    expect([two.coins, two.charms.length]).toEqual([0, 2]);
     expect(step(two, { type: 'take', index: 2 }).error).toBe('no-coins');
     expect(must(two, { type: 'leave' }).state).toMatchObject({ status: 'play', stall: null, coins: 0 });
     expect(must(s, { type: 'leave' }).state.coins).toBe(CHARM_PRICE + LEAVE_COINS);
   });
   it('a charm already owned goes up a level and keeps its growth, even with a full row', () => {
-    const s = at(['tie', 'scholar', 'long', 'echo', 'nerve'], { status: 'stall', stall: { offer: ['scholar', 'dye', null], free: true, rerolls: 0 } });
+    const s = at(['tie', 'scholar', 'long', 'echo', 'nerve'], { status: 'stall', stall: { offer: ['scholar', 'every', null], free: true, rerolls: 0 } });
     s.charms[1]!.value = 12;
     const r = must(s, { type: 'take', index: 0 });
     expect(r.state.charms[1]).toEqual({ id: 'scholar', level: 2, value: 12 });
     expect(r.events[0]).toMatchObject({ type: 'took', upgraded: true, slot: 1, sentAway: null });
   });
   it('a full row needs a charm to send away; the row can be reordered', () => {
-    const s = at(['tie', 'fortune', 'long', 'kin', 'echo'], { status: 'stall', stall: { offer: ['brink', 'dye', 'nerve'], free: true, rerolls: 0 } });
+    const s = at(['tie', 'fortune', 'long', 'line', 'echo'], { status: 'stall', stall: { offer: ['brink', 'every', 'nerve'], free: true, rerolls: 0 } });
     expect(step(s, { type: 'take', index: 0 }).error).toBe('bad-slot');
     const r = must(s, { type: 'take', index: 0, replace: 1 }).state;
-    expect(r.charms.map((c) => c.id)).toEqual(['tie', 'brink', 'long', 'kin', 'echo']);
-    expect(must(r, { type: 'order', from: 0, to: 3 }).state.charms.map((c) => c.id)).toEqual(['brink', 'long', 'kin', 'tie', 'echo']);
+    expect(r.charms.map((c) => c.id)).toEqual(['tie', 'brink', 'long', 'line', 'echo']);
+    expect(must(r, { type: 'order', from: 0, to: 3 }).state.charms.map((c) => c.id)).toEqual(['brink', 'long', 'line', 'tie', 'echo']);
     expect(step(r, { type: 'order', from: 0, to: 5 }).error).toBe('bad-slot');
   });
   it('rerolls cost more each time, show other charms and do not change the orbs to come', () => {
-    const s = { ...createGame(4), coins: 7 };
+    const s: GameState = { ...at(['tie']), coins: 7, status: 'stall', moves: 5, stall: { offer: ['every', 'long', 'line'], free: true, rerolls: 0 } };
     const once = must(s, { type: 'reroll' }).state;
-    expect([once.coins, once.spent, rerollCost(once)]).toEqual([4, 3, 4]);
+    expect([once.coins, rerollCost(once)]).toEqual([4, 4]);
     expect(once.stall!.offer.some((id) => s.stall!.offer.includes(id))).toBe(false);
     const twice = must(once, { type: 'reroll' }).state;
     expect(step(twice, { type: 'reroll' }).error).toBe('no-coins');
@@ -246,9 +267,13 @@ describe('a night', () => {
     expect(step(r.state, { type: 'move', path: firstPath(r.state) }).error).toBe('not-now');
   });
 
-  it('nerve grows only when the spirit falls on its last step', () => {
-    expect(move(at(['nerve:2'], { left: 5, steps: 2 })).state.charms[0]!.value).toBe(2);
-    expect(move(at(['nerve:2'], { left: 5, steps: 1 })).state.charms[0]!.value).toBe(4);
+  it('a charm sold out of levels is not offered again', () => {
+    const s: GameState = { ...at(['bridge', 'echo', 'shadow']), status: 'stall', moves: 5, coins: 999, stall: { offer: [], free: true, rerolls: 0 } };
+    let state = s;
+    for (let i = 0; i < 12; i++) {
+      state = must(state, { type: 'reroll' }).state;
+      expect(state.stall!.offer.some((id) => ['bridge', 'echo', 'shadow'].includes(id!))).toBe(false);
+    }
   });
 
   it('is lost when the spirit reaches the gate and won after the ninth', () => {

@@ -1,75 +1,111 @@
 import { CHARM_BY_ID, SPIRITS } from '../content';
 import { HEALTH, isPath, pathKind } from './board';
-import { ORB_POINTS, type Breakdown, type CharmState, type Fire, type FireContext, type GameState, type Kind } from './types';
+import {
+  ORB_POINTS, type Breakdown, type CharmDef, type CharmState, type Fire, type GameState, type Kind, type Miss,
+} from './types';
 
-type Scored = Pick<GameState, 'charms' | 'coins' | 'spent' | 'steps' | 'prevKind'> & { /** Steps already taken. */ taken: number };
+export type Scored = Pick<GameState, 'charms' | 'coins' | 'steps' | 'prevKind'> & { /** Steps already taken. */ taken: number };
 
-export const hasBridge = (charms: readonly CharmState[]): boolean => charms.some((c) => CHARM_BY_ID[c.id]!.bridges);
+export const hasBridge = (charms: readonly CharmState[]): boolean => charms.some((c) => CHARM_BY_ID[c.id]!.op === 'bridge');
 
-/** Whether the charms in slots `slot` and `slot + 1` are of one luck, and so tied together. */
-export const tied = (charms: readonly CharmState[], slot: number): boolean =>
-  slot >= 0 && slot + 1 < charms.length && CHARM_BY_ID[charms[slot]!.id]!.kind === CHARM_BY_ID[charms[slot + 1]!.id]!.kind;
-
-/** Working levels: a charm's own level, plus one for each neighbour of the same luck. */
-export const levelsOf = (charms: readonly CharmState[]): number[] =>
-  charms.map((c, slot) => c.level + Number(tied(charms, slot - 1)) + Number(tied(charms, slot)));
+/** The number on a slip: level and growth are already in it, so this is what applies. */
+export const amountOf = (charm: CharmState): number => {
+  const def = CHARM_BY_ID[charm.id]!;
+  return def.base + def.up * (charm.level - 1) + charm.value;
+};
 
 /** Scores a path by what matters about it: its luck, its length and how many health orbs it holds. */
 export function scoreChain(state: Scored, kind: Kind, count: number, health = kind === HEALTH ? count : 0): Breakdown {
-  const { charms, steps, taken, prevKind, spent } = state;
+  const { charms, steps, taken, prevKind } = state;
   const defs = charms.map((c) => CHARM_BY_ID[c.id]!);
-  const charmKinds = defs.map((d) => d.kind);
-  const levels = levelsOf(charms);
-  const values = charms.map((c) => c.value);
+  const amounts = charms.map(amountOf);
   const fires: Fire[] = [];
+  const misses: (Miss | null)[] = charms.map(() => null);
   const basePoints = count * ORB_POINTS;
   let points = basePoints;
   let mult = 1;
   let coins = state.coins;
-  let dye = 0;
 
-  const fire = (slot: number, via: number | null): void => {
-    const def = defs[slot];
-    if (!def) return;
-    const { effect } = def;
-    const level = levels[slot]!;
-    const record = (op: Fire['op'], value: number): void => {
-      fires.push({ slot, via, op, value, points, mult, coins, grown: values[slot]! });
-    };
-    if (effect.op === 'again') {
-      const target = effect.target(slot);
-      // One that repeats never repeats another one, so nothing can loop.
-      if (via !== null) return;
-      const more = effect.mult(level);
-      mult += more;
-      record('again', more);
-      if (defs[target] && defs[target]!.effect.op !== 'again') fire(target, slot);
-      return;
+  /** How many times the trigger counts right now, or why it does not. */
+  const read = ({ trigger }: CharmDef, slot: number): number | Miss => {
+    switch (trigger.on) {
+      case 'orbs':
+        return trigger.kind === kind ? (kind === HEALTH ? health : count) : { why: 'luck', kind: trigger.kind };
+      case 'luck':
+        return trigger.kind === kind ? 1 : { why: 'luck', kind: trigger.kind };
+      case 'every':
+        return count;
+      case 'length':
+        return count >= trigger.min ? 1 : { why: 'length', need: trigger.min, have: count };
+      case 'same':
+        return kind === prevKind ? 1 : { why: 'same', prev: prevKind };
+      case 'coins':
+        return coins || { why: 'coins', need: 1, have: 0 };
+      case 'rich':
+        return coins >= trigger.min ? 1 : { why: 'coins', need: trigger.min, have: coins };
+      case 'last':
+        return steps === 1 ? 1 : { why: 'last' };
+      case 'steps':
+        return taken || { why: 'steps' };
+      case 'left':
+        return slot || { why: 'left' };
+      case 'right':
+        return defs[slot + 1] ? 1 : { why: 'right' };
+      case 'first':
+        return slot ? 1 : { why: 'self' };
+      case 'bridge':
+        return kind !== HEALTH && health ? health : { why: 'bridge' };
     }
-    const context: FireContext = {
-      kind, count, health, prevKind, steps, taken, coins, spent, charmKinds, level, value: values[slot]!, fired: fires.length,
-    };
-    if (def.grow) context.value = values[slot]! += def.grow(context);
-    const value = effect.value(context);
-    if (value === (effect.op === 'times' ? 1 : 0)) return;
-    if (effect.op === 'points') points += value;
-    else if (effect.op === 'mult') mult += value;
-    else if (effect.op === 'times') mult *= value;
-    else if (effect.op === 'coins') coins += value;
-    else dye += value;
-    record(effect.op, value);
+  };
+
+  // A charm that is making another one fire cannot be fired itself, so two of them never loop.
+  const busy = new Set<number>();
+  const fire = (slot: number, via: number | null): boolean => {
+    const def = defs[slot]!;
+    if (busy.has(slot) || (via !== null && def.op === 'bridge')) return false;
+    const units = read(def, slot);
+    if (typeof units !== 'number') {
+      if (via === null) misses[slot] = units;
+      return false;
+    }
+    const amount = amounts[slot]!;
+    const before = { points, mult, coins };
+    const sums = def.op === 'points' || def.op === 'mult' || def.op === 'coins';
+    const value = def.op === 'bridge' ? units : sums ? units * amount : amount;
+    if (def.op === 'points') points += value;
+    else if (def.op === 'mult') mult += value;
+    else if (def.op === 'times') mult *= value;
+    else if (def.op === 'coins') coins += value;
+    fires.push({ slot, via, op: def.op, amount, units, value, before, points, mult, coins });
+    if (def.op === 'again') {
+      const at = fires.length;
+      busy.add(slot);
+      fire(def.trigger.on === 'first' ? 0 : slot + 1, slot);
+      busy.delete(slot);
+      if (fires.length === at) {
+        fires.pop();
+        if (via === null) misses[slot] = { why: 'quiet' };
+        return false;
+      }
+    }
+    return true;
   };
   for (let slot = 0; slot < charms.length; slot++) fire(slot, null);
 
-  return { kind, count, basePoints, fires, points, mult, total: points * mult, coins, dye, values };
+  // Growth comes once, after the move, so the number on a slip holds for the whole move.
+  const values = charms.map((c, slot) => c.value + (fires.some((f) => f.slot === slot) ? (defs[slot]!.grow ?? 0) : 0));
+  return { kind, count, health, basePoints, fires, misses, points, mult, total: points * mult, coins, values };
+}
+
+export const stepsTaken = (state: GameState): number => SPIRITS[state.spirit]!.steps - state.steps;
+
+/** What a path would do, even while it is still too short to count. */
+export function scorePath(state: GameState, path: readonly number[]): Breakdown {
+  const health = path.filter((c) => state.board[c] === HEALTH).length;
+  return scoreChain({ ...state, taken: stepsTaken(state) }, pathKind(state.board, path, hasBridge(state.charms)), path.length, health);
 }
 
 /** Everything a move would do to the numbers, or null when the path is not a legal move. */
 export function scoreMove(state: GameState, path: readonly number[]): Breakdown | null {
-  const bridges = hasBridge(state.charms);
-  if (!isPath(state.board, path, bridges)) return null;
-  const health = path.filter((c) => state.board[c] === HEALTH).length;
-  return scoreChain({ ...state, taken: stepsTaken(state) }, pathKind(state.board, path, bridges), path.length, health);
+  return isPath(state.board, path, hasBridge(state.charms)) ? scorePath(state, path) : null;
 }
-
-export const stepsTaken = (state: GameState): number => SPIRITS[state.spirit]!.steps - state.steps;

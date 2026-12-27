@@ -1,5 +1,5 @@
 // Simple players, shared by the tuning script and the browser check.
-import { SPIRITS } from '../src/content';
+import { CHARM_BY_ID, SPIRITS } from '../src/content';
 import {
   CHARM_PRICE, MAX_CHARMS, hasBridge, longestPaths, priceNow, rerollCost, scoreChain, scoreMove, step,
   type Action, type CharmState, type GameState, type Kind,
@@ -32,19 +32,15 @@ export function bestMove(state: GameState, reach: Reach = DECENT): number[] {
 /** How strong a row is over typical moves, counting the moves it likes most. Growing charms get some credit for later. */
 function worth(charms: CharmState[], state: GameState): number {
   const later = SPIRITS.length - state.spirit;
-  const row = charms.map((c) => ({
-    ...c,
-    value: c.value + (c.id === 'scholar' ? later * c.level : c.id === 'nerve' ? (later / 3) * c.level : 0),
-  }));
+  const row = charms.map((c) => ({ ...c, value: c.value + (CHARM_BY_ID[c.id]!.grow ?? 0) * (later / 4) }));
   const purse = charms.find((c) => c.id === 'purse');
-  const coins = state.coins + (purse ? purse.level * later : 0);
+  const coins = state.coins + (purse ? 2 * purse.level * later : 0);
   const more = hasBridge(charms) ? 3 : 0;
   const totals: number[] = [];
   for (let kind = 0 as Kind; kind < 5; kind++) {
     for (const [count, same, steps, weight] of [[4, 1, 3, 1], [4, 0, 3, 1.5], [5, 0, 3, 0.8], [4, 0, 1, 1.2]] as const) {
       const prevKind = (same ? kind : (kind + 1) % 5) as Kind;
-      const b = scoreChain({ charms: row, coins, spent: state.spent, steps, taken: 5 - steps, prevKind }, kind, count + more, more || undefined);
-      totals.push(weight * b.total ** 0.4 * (1 + b.dye * 0.04));
+      totals.push(weight * scoreChain({ charms: row, coins, steps, taken: 5 - steps, prevKind }, kind, count + more, more || undefined).total ** 0.4);
     }
   }
   return totals.sort((a, b) => b - a).slice(0, 8).reduce((sum, t) => sum + t, 0);
@@ -138,10 +134,9 @@ export const STRATEGIES = {
   none: { name: 'no charms', orders: false, shop: () => ({ type: 'leave' }) } as Strategy,
   random: { name: 'random, no ordering', orders: false, shop: anything } as Strategy,
   randomOrdered: { name: 'random, ordered', orders: true, shop: anything } as Strategy,
-  oneKind: wants('one kind (love)', ['tie', 'kin', 'dye', 'devoted', 'echo', 'shadow']),
-  coins: wants('coins', ['granary', 'purse', 'fortune', 'echo', 'spender', 'shadow'], 10),
-  again: wants('retrigger + growing', ['scholar', 'echo', 'snowball', 'shadow', 'devoted', 'brink']),
-  long: wants('long chains', ['bridge', 'long', 'beyond', 'echo', 'shadow', 'devoted']),
+  study: wants('growing + retrigger', ['scholar', 'echo', 'shadow', 'devoted', 'nerve', 'brink', 'line']),
+  coins: wants('coins', ['granary', 'purse', 'fortune', 'every', 'echo', 'shadow'], 10),
+  long: wants('long chains', ['bridge', 'every', 'long', 'echo', 'shadow', 'vigor']),
   brink: wants('brink', ['brink', 'nerve', 'patience', 'shadow', 'echo']),
   reader,
 };

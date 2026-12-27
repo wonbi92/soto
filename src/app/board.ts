@@ -1,4 +1,4 @@
-import { COLS, CELLS, MIN_PATH, ROWS, colOf, joins, longestPaths, pathKind, rowOf, touching, type Kind } from '../core';
+import { COLS, CELLS, MIN_PATH, ROWS, colOf, joins, pathKind, rowOf, touching, type Kind } from '../core';
 import { h } from './dom';
 import { calm } from './fx';
 import { KIND_ICONS } from './icons';
@@ -18,6 +18,7 @@ export class BoardView {
   size = 50;
   /** Whether health orbs link with every luck. */
   bridges = false;
+  private readonly count = h('div.count.length', { hidden: true });
   private readonly line: SVGSVGElement;
   private board: Kind[] = [];
   private path: number[] = [];
@@ -32,7 +33,7 @@ export class BoardView {
     }
     const holder = h('div.lineholder', { svg: `<svg viewBox="0 0 ${COLS} ${ROWS}"><polyline class="glow"/><polyline class="core"/></svg>` });
     this.line = holder.firstElementChild as SVGSVGElement;
-    this.el.append(holder);
+    this.el.append(holder, this.count);
 
     this.el.addEventListener('pointerdown', (e) => this.down(e));
     this.el.addEventListener('pointermove', (e) => this.move(e));
@@ -47,9 +48,12 @@ export class BoardView {
 
   show(board: Kind[], falls?: number[]): void {
     this.board = board;
+    this.el.classList.toggle('bridging', this.bridges);
+    this.el.classList.remove('scoring');
     this.orbs.forEach((orb, cell) => {
       const kind = board[cell]!;
       orb.getAnimations().forEach((a) => a.cancel());
+      orb.classList.remove('charged');
       if (orb.dataset.kind !== String(kind)) {
         orb.dataset.kind = String(kind);
         orb.firstElementChild!.innerHTML = KIND_ICONS[kind]!;
@@ -74,6 +78,17 @@ export class BoardView {
     this.orbs.forEach((orb) => orb.animate([{ transform: 'scale(0) rotate(-90deg)' }, { transform: 'none' }], { duration: 320, easing: 'ease-out' }));
   }
 
+  /** Counts one orb of the path. It stays lit while the charms look at it. */
+  charge(cell: number): void {
+    this.el.classList.add('scoring');
+    this.orbs[cell]!.classList.add('charged');
+    this.beat(cell, 1.22, 130);
+  }
+
+  beat(cell: number, scale: number, ms: number): void {
+    this.orbs[cell]!.animate([{ transform: 'none' }, { transform: `scale(${scale})`, offset: 0.35 }, { transform: 'none' }], { duration: ms });
+  }
+
   /** Bursts one orb of the path. It stays hidden until the next `show`. */
   pop(cell: number): void {
     this.orbs[cell]!.animate([{ transform: 'scale(1)' }, { transform: 'scale(1.3)', offset: 0.35 }, { transform: 'scale(0)' }], {
@@ -87,10 +102,8 @@ export class BoardView {
   }
 
   /** Points out one playable path, for the very first move. */
-  hint(on: boolean): void {
+  hint(path: number[]): void {
     this.orbs.forEach((o) => o.classList.remove('hint'));
-    if (!on) return;
-    const path = longestPaths(this.board, this.bridges).sort((a, b) => b.length - a.length)[0]!.slice(0, 5);
     path.forEach((cell, i) => {
       this.orbs[cell]!.classList.add('hint');
       this.orbs[cell]!.style.setProperty('--i', String(i));
@@ -183,6 +196,14 @@ export class BoardView {
       orb.classList.toggle('tip', path.length > 0 && cell === path[path.length - 1]);
       orb.classList.toggle('same', kind !== null && joins(this.board[cell]!, kind, this.bridges));
     });
+    const tip = path[path.length - 1];
+    this.count.hidden = tip === undefined;
+    if (tip !== undefined) {
+      this.count.textContent = `${path.length}개`;
+      // Beside the finger, never under it.
+      this.count.style.left = `${(colOf(tip) + (colOf(tip) < COLS / 2 ? 1.75 : -0.75)) * this.size}px`;
+      this.count.style.top = `${Math.max(0.35, rowOf(tip) - 0.35) * this.size}px`;
+    }
     const points = path.map((c) => `${colOf(c) + 0.5},${rowOf(c) + 0.5}`).join(' ');
     for (const line of this.line.children) line.setAttribute('points', points);
   }

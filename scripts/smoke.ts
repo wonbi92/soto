@@ -258,15 +258,42 @@ try {
     await phone.tap('.overlay .btn:not(.main)');
     assert.deepEqual(await phone.state(), createGame(3), 'the same night starts over');
 
-    // Tapping a slip explains it; help and mute.
-    const row: GameState = { ...step(createGame(5), { type: 'leave' }).state, spirit: 4, left: 3000, charms: ['scholar', 'echo', 'bridge', 'tie', 'kin'].map((id, i) => ({ id, level: 1 + (i % 2), value: id === 'scholar' ? 14 : 0 })) };
-    await phone.load(row);
-    await phone.tap('.slip', 2);
-    await phone.shot('09-slip-info');
-    assert.match(await phone.page.locator('.note').textContent(), /다리부/);
+    // While the finger is down every slip says what it will do or why not.
+    const five = [13, 14, 21, 22, 27];
+    const night = step(createGame(5), { type: 'leave' }).state;
+    const learn: GameState = {
+      ...night, spirit: 4, left: 3000, steps: 3, coins: 9, moves: 9, prevKind: 4,
+      board: night.board.map((k, i) => (five.includes(i) ? 0 : k === 0 ? 4 : k)) as Kind[],
+      charms: ['tie', 'long', 'granary', 'patience', 'brink'].map((id) => ({ id, level: 1, value: 0 })),
+    };
+    await phone.load(learn);
+    await phone.shot('09-row');
+    await phone.draw(five, true);
+    await phone.linked(five);
+    await phone.page.waitForTimeout(150);
+    await phone.shot('09-drag-reasons');
+    const tags = await phone.page.locator('.slip .tag').allTextContents();
+    assert.deepEqual(tags.map((t: string) => t.replace('\n', ' ')), ['배수+10', '6개 필요 지금 5', '엽전 20개 지금 9', '배수+6', '한 걸음 앞일 때']);
+    await phone.touch('touchEnd');
+    await phone.idle();
+
+    // The result opens the breakdown of the last move.
+    await phone.page.waitForTimeout(400);
+    await phone.tap('.box.result');
+    assert.equal(await phone.page.locator('.steps-list li').count(), 3, 'one line for the orbs and one for each firing');
+    await phone.shot('10-breakdown');
+    await phone.tap('.overlay .btn.main');
+
+    // Tapping a slip explains it, and moves it; help and mute.
+    await phone.tap('.slip', 0);
+    assert.match(await phone.page.locator('.overlay').textContent(), /인연부/);
+    await phone.shot('11-slip-info');
+    await phone.tap('.info .buttons .btn', 1);
+    assert.equal((await phone.state()).charms[1]!.id, 'tie');
+    await phone.tap('.overlay > .sheet > .btn.main');
     await phone.tap('.icon', 0);
     await phone.tap('.icon', 1);
-    await phone.shot('10-help');
+    await phone.shot('12-help');
     await phone.tap('.overlay .btn.main');
     ok(`${width}×${height}: loses, retries, explains charms`);
     await phone.context.close();
@@ -277,8 +304,8 @@ try {
   const path = [13, 14, 21, 22, 27];
   const board = createGame(11).board.map((k, i) => (path.includes(i) ? 0 : k === 0 ? 4 : k)) as Kind[];
   const late: GameState = {
-    ...step(createGame(11), { type: 'leave' }).state, board, spirit: 8, left: 90000, steps: 1, coins: 9, prevKind: 0, moves: 20,
-    charms: [['tie', 2], ['kin', 1], ['patience', 2], ['echo', 1], ['brink', 2]].map(([id, level]) => ({ id: String(id), level: Number(level), value: 0 })),
+    ...step(createGame(11), { type: 'leave' }).state, board, spirit: 7, left: 38000, steps: 1, coins: 9, prevKind: 0, moves: 20,
+    charms: [['tie', 2], ['devoted', 1], ['patience', 2], ['echo', 1], ['brink', 2]].map(([id, level]) => ({ id: String(id), level: Number(level), value: 0 })),
   };
   await phone.load(late);
   const total = scoreMove(late, path)!.total;
@@ -295,6 +322,12 @@ try {
   await phone.idle();
   const took = Date.now() - start;
   await phone.cdp.send('Page.stopScreencast');
+  // The next stall still knows the move, and shows what each charm would have made of it.
+  await phone.page.waitForTimeout(600);
+  await phone.shot('01-stall');
+  await phone.tap('.recall');
+  assert.equal(await phone.page.locator('.steps-list li').count(), 1 + scoreMove(late, path)!.fires.length);
+  await phone.shot('02-breakdown');
   // Contact sheets: 12 frames each, about 90 ms apart.
   const kept: typeof frames = [];
   for (const f of frames) if (!kept.length || f.at - kept.at(-1)!.at >= 90) kept.push(f);

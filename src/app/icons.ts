@@ -36,3 +36,5 @@ export const ROOSTER = svg(
     '<path d="M63 21c-3-7 1-12 5-11 1-5 8-5 9 0 5-2 9 3 6 9-5-3-14-3-20 2zM84 45c6 2 7 9 2 13-5-3-6-8-2-13z" fill="#cf3a30"/><circle cx="79" cy="31" r="3" fill="#1c2333"/><path d="M92 31l8 5-8 5z" fill="#ef8b2c"/><path d="M20 98h80" stroke="#2c8a75" stroke-width="7" stroke-linecap="round"/>',
   '0 0 120 120',
 );
+/** One tile of the spirit's path. */
+export const FOOT = svg('<ellipse cx="12" cy="6" rx="11" ry="5"/>', '0 0 24 12');

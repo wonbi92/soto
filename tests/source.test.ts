@@ -31,22 +31,20 @@ describe('source rules', () => {
 
 describe('content', () => {
   it('charms follow the writing rules at every level', () => {
-    expect(new Set(CHARMS.map((c) => c.seal)).size).toBe(CHARMS.length);
     expect(new Set(CHARMS.map((c) => c.id)).size).toBe(CHARMS.length);
     for (const c of CHARMS) {
       expect(c.name).toMatch(/부$/);
-      expect(c.seal).toHaveLength(1);
       for (const level of [1, 2, 3, 9]) {
-        // One sentence, with at least one number that the level raises.
-        expect(c.text(level)).toMatch(/^[^.%]*\[\d+[^\]]*\][^.%]*요\.$/);
-        expect(c.text(level)).not.toMatch(/확률|가끔/);
-        expect(c.text(level)).not.toBe(c.text(level + 1));
+        const amount = c.base + c.up * (level - 1);
+        expect(c.text(amount)).not.toMatch(/확률|가끔|[.,%]/);
+        // Whatever a level adds can be read in the line.
+        if (c.up) expect(c.text(amount)).toContain(String(amount));
       }
     }
   });
   it('pairs name charms that exist, and there are enough opening charms for a reroll', () => {
-    for (const p of PAIRS) expect(p.ids.every((id) => CHARM_BY_ID[id])).toBe(true);
-    expect(new Set(PAIRS.map((p) => p.name)).size).toBe(PAIRS.length);
+    for (const p of PAIRS) expect(p.every((id) => CHARM_BY_ID[id])).toBe(true);
+    expect(new Set(PAIRS.map((p) => [...p].sort().join())).size).toBe(PAIRS.length);
     expect(CHARMS.filter((c) => c.opener).length).toBeGreaterThanOrEqual(6);
   });
   it('nine spirits, each harder than the last', () => {

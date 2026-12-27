@@ -48,6 +48,11 @@ export class Stage {
     this.setSteps(state.steps);
   }
 
+  /** The tiles the spirit has left behind. */
+  stepsTaken(): Element[] {
+    return [...this.path.querySelectorAll('.gone')];
+  }
+
   setSteps(steps: number): void {
     const total = this.path.children.length;
     this.el.style.setProperty('--at', String(total - steps));

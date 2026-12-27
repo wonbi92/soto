@@ -1,10 +1,10 @@
-import { CHARMS, CHARM_BY_ID, SPIRITS } from '../content';
-import { drawOrb, hasMove, refill, reshuffle } from './board';
+import { CHARMS, SPIRITS } from '../content';
+import { drawOrb, hasMove, longestPaths, refill, reshuffle } from './board';
 import { randomInt } from './rng';
-import { hasBridge, levelsOf, scoreMove } from './score';
+import { hasBridge, scoreMove } from './score';
 import { CELLS, MAX_CHARMS, type Action, type ActionError, type GameEvent, type GameState, type StepResult } from './types';
 
-export const START_COINS = 3;
+export const START_COINS = 4;
 export const BANISH_COINS = 3;
 /** Coins for leaving the stall without its free charm. */
 export const LEAVE_COINS = 3;
@@ -22,14 +22,23 @@ function ensureMove(state: GameState, events: GameEvent[]): void {
   events.push({ type: 'shuffled' });
 }
 
-/** Lays out three different charms. After a reroll, none of the ones just shown. */
+/** Whether some move on the board makes this charm change the score while it is alone. */
+function firesNow(state: GameState, id: string): boolean {
+  const alone = { ...state, charms: [{ id, level: 1, value: 0 }] };
+  return longestPaths(state.board).some((path) => (scoreMove(alone, path.slice(0, 3))?.fires.length ?? 0) > 0);
+}
+
+/** Lays out three different charms. After a reroll, none of the ones just shown, as long as enough others are left. */
 function deal(state: GameState, events: GameEvent[]): void {
   const stall = state.stall!;
-  const shown = new Set(stall.offer);
   const opening = state.moves === 0;
-  const pool = CHARMS.filter((c) => !shown.has(c.id) && (c.opener || !opening)).map((c) => c.id);
+  const fits = CHARMS.filter((c) =>
+    opening ? c.opener && firesNow(state, c.id) : c.up > 0 || !state.charms.some((own) => own.id === c.id),
+  ).map((c) => c.id);
+  const others = fits.filter((id) => !stall.offer.includes(id));
+  const pool = others.length >= OFFER_SIZE ? others : fits;
   const offer: string[] = [];
-  while (offer.length < OFFER_SIZE) offer.push(...pool.splice(randomInt(state.seed, 'offer', state.offered++, pool.length), 1));
+  while (offer.length < OFFER_SIZE && pool.length) offer.push(...pool.splice(randomInt(state.seed, 'offer', state.offered++, pool.length), 1));
   stall.offer = offer;
   events.push({ type: 'offered', offer: [...offer] });
 }
@@ -56,7 +65,6 @@ export function createGame(seed: number): GameState {
     steps: 0,
     charms: [],
     coins: START_COINS,
-    spent: 0,
     prevKind: null,
     moves: 0,
     stall: null,
@@ -74,7 +82,6 @@ export function step(before: GameState, action: Action): StepResult {
   const events: GameEvent[] = [];
   const pay = (cost: number): void => {
     state.coins -= cost;
-    state.spent += cost;
   };
 
   switch (action.type) {
@@ -82,7 +89,7 @@ export function step(before: GameState, action: Action): StepResult {
       if (state.status !== 'play') return refuse('not-now');
       const breakdown = scoreMove(state, action.path);
       if (!breakdown) return refuse('bad-path');
-      const { total, points, mult, kind, count, dye } = breakdown;
+      const { total, points, mult, kind, count } = breakdown;
       events.push({ type: 'scored', path: [...action.path], breakdown });
       state.moves++;
       state.prevKind = kind;
@@ -95,7 +102,7 @@ export function step(before: GameState, action: Action): StepResult {
       events.push({ type: 'hit', from, to: state.left });
       state.steps--;
 
-      const filled = refill(state.board, action.path, state.seed, state.drawn, { kind, count: dye });
+      const filled = refill(state.board, action.path, state.seed, state.drawn);
       state.board = filled.board;
       state.drawn = filled.drawn;
       events.push({ type: 'refilled', falls: filled.falls });
@@ -112,14 +119,6 @@ export function step(before: GameState, action: Action): StepResult {
       const coins = BANISH_COINS + state.steps;
       state.coins += coins;
       events.push({ type: 'banished', spirit: state.spirit, coins, stepsLeft: state.steps });
-      if (state.steps === 0) {
-        const levels = levelsOf(state.charms);
-        state.charms.forEach((c, slot) => {
-          if (!CHARM_BY_ID[c.id]!.growOnLastStep) return;
-          c.value += levels[slot]!;
-          events.push({ type: 'grew', slot, value: c.value });
-        });
-      }
       if (state.spirit === SPIRITS.length - 1) {
         state.status = 'won';
         events.push({ type: 'won' });
@@ -147,7 +146,7 @@ export function step(before: GameState, action: Action): StepResult {
       let sentAway: string | null = null;
       if (upgraded) state.charms[slot]!.level++;
       else {
-        const charm = { id, level: 1, value: CHARM_BY_ID[id]!.start };
+        const charm = { id, level: 1, value: 0 };
         slot = state.charms.length;
         if (slot < MAX_CHARMS) state.charms.push(charm);
         else {

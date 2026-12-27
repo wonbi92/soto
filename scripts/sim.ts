@@ -52,23 +52,21 @@ report('strong build, only chains of 3', STRATEGIES.reader, 3);
 report('random build, perfect chains', STRATEGIES.random, PERFECT);
 report('no charms, perfect chains', STRATEGIES.none, PERFECT);
 
-/** The best a set of level-1 charms does with one ordinary move, over every situation. */
+/** What charms at level 1 do with one ordinary move: 20 coins, last step, the same luck again. */
 function peak(ids: string[]): number {
-  const state = { coins: 20, spent: 10 };
-  let top = 0;
-  const value = (id: string): number => ({ scholar: 8, nerve: 3 })[id] ?? 0;
-  const charms: CharmState[] = ids.map((id) => ({ id, level: 1, value: value(id) }));
   const more = ids.includes('bridge') ? 2 : 0;
-  for (const row of charms.length > 1 ? [charms, [...charms].reverse()] : [charms]) {
+  const charms: CharmState[] = ids.map((id) => ({ id, level: 1, value: 0 }));
+  let top = 0;
+  for (const row of [charms, [...charms].reverse()]) {
     for (let kind = 0 as Kind; kind < 5; kind++) {
-      const at = { ...state, charms: row, prevKind: kind, steps: 1, taken: 4 };
+      const at = { charms: row, coins: 20, prevKind: kind, steps: 1, taken: 4 };
       top = Math.max(top, scoreChain(at, kind, 4 + more, kind === 3 ? 4 + more : more).total);
     }
   }
   return top;
 }
-console.log('\nPairs, one move of 4 orbs (20 coins, last step, same luck again): alone → together');
-const alone = Object.fromEntries(CHARMS.map((c) => [c.id, peak([c.id])]));
+console.log('\nPairs, one move of 4 orbs (6 with 다리부): alone → together');
 const names = Object.fromEntries(CHARMS.map((c) => [c.id, c.name]));
-const named = PAIRS.map((p) => ({ p, together: peak([...p.ids]) })).sort((a, b) => b.together - a.together);
-for (const { p, together } of named) console.log(`${p.name.padEnd(10)} ${p.ids.map((id) => `${names[id]} ${alone[id]}`).join(' + ')} → ${together}`);
+for (const { ids, together } of PAIRS.map((ids) => ({ ids, together: peak([...ids]) })).sort((a, b) => b.together - a.together)) {
+  console.log(`${ids.map((id) => `${names[id]} ${peak([id])}`).join(' + ')} → ${together}`);
+}

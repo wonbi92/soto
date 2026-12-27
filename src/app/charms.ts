@@ -1,28 +1,44 @@
 import { CHARM_BY_ID } from '../content';
-import { MAX_CHARMS, levelsOf, tied, type Breakdown, type CharmState, type Fire } from '../core';
+import { MAX_CHARMS, amountOf, type Breakdown, type CharmDef, type CharmState } from '../core';
 import { h } from './dom';
+import { FOOT, GATE, KIND_ICONS, spiritSvg } from './icons';
 import { S } from './strings';
 
-export const fireLabel = (f: Fire): string => (f.op === 'again' ? S.again(f.value) : S.op[f.op](f.value));
+/** A small orb, looking just like the ones on the board; without a luck it stands for any orb. */
+export const miniOrb = (kind: number | null, cls = ''): HTMLElement =>
+  h(`i.mini${cls}`, { 'data-kind': kind ?? 'any', svg: kind === null ? undefined : KIND_ICONS[kind] });
+const slipMark = (cls = ''): HTMLElement => h(`i.slipmark${cls}`);
 
-/** A charm's sentence at a level, with the numbers that grow set in bold. */
-export function sentence(id: string, level: number): HTMLElement {
-  const parts = CHARM_BY_ID[id]!.text(level).split(/[[\]]/);
-  return h('span.text', null, ...parts.map((part, i) => (i % 2 ? h('b', null, part) : part)));
+/** The trigger as a picture of the thing on the screen that sets the charm off, with two or three words. */
+function pictogram({ trigger }: CharmDef): HTMLElement {
+  const t = S.trigger;
+  const draw = (caption: string, ...parts: HTMLElement[]): HTMLElement => h('div.trig', { 'data-on': trigger.on }, h('div.pic', null, ...parts), h('small', null, caption));
+  switch (trigger.on) {
+    case 'orbs': return draw(t.each, miniOrb(trigger.kind));
+    case 'luck': return draw(t.link, miniOrb(trigger.kind, '.back'), miniOrb(trigger.kind, '.back'), miniOrb(trigger.kind));
+    case 'every': return draw(t.each, miniOrb(null));
+    case 'length': return draw(t.atLeast, h('i.length', null, `${trigger.min}개`));
+    case 'same': return draw(t.same, miniOrb(null), h('b', null, '='), miniOrb(null));
+    case 'coins': return draw(t.each, h('i.coin'));
+    case 'rich': return draw(t.have, h('i.coin'), h('b', null, `${trigger.min}+`));
+    case 'last': return draw(t.last, h('i.foot.red', { svg: FOOT }), h('i.gatemark', { svg: GATE }));
+    case 'steps': return draw(t.step, h('i.ghost', { svg: spiritSvg(false) }), h('i.foot', { svg: FOOT }));
+    case 'left': return draw(t.slip, slipMark(), h('b', null, '◀'), slipMark('.self'));
+    case 'right': return draw(t.right, slipMark('.self'), h('b', null, '▶'), slipMark());
+    case 'first': return draw(t.first, slipMark(), h('b', null, '◀⋯'), slipMark('.self'));
+    case 'bridge': return draw(t.bridge, miniOrb(3, '.wild'));
+  }
 }
-export const plainText = (id: string, level: number): string => CHARM_BY_ID[id]!.text(level).replace(/[[\]]/g, '');
 
-/** A paper slip as shown in the row, on cards and on end screens. */
-export function slipFace(id: string, value?: number, level = 1): HTMLElement {
-  const def = CHARM_BY_ID[id]!;
-  return h(
-    'div.face',
-    { 'data-kind': def.kind },
-    h('strong', null, def.seal),
-    h('span', null, def.name),
-    h('u', level > 1 ? null : { hidden: true }, S.level(level)),
-    def.shows && value !== undefined && h('em', null, S.op[def.shows](value)),
-  );
+/** The number a charm changes: which box, then + or × and how much. */
+export function amountTag(def: CharmDef, amount: number): HTMLElement {
+  return h('div.amt', { 'data-op': def.op }, S.box[def.op] ? h('small', null, def.grow ? S.growing(S.box[def.op]) : S.box[def.op]) : null, h('b', null, S.amount(def.op, amount)));
+}
+
+/** The whole rule on one slip: what sets it off, what it does. */
+export function slipFace(charm: CharmState): HTMLElement {
+  const def = CHARM_BY_ID[charm.id]!;
+  return h('div.face', null, pictogram(def), amountTag(def, amountOf(charm)), h('span.slipname', null, def.name));
 }
 
 interface Hooks {
@@ -35,16 +51,10 @@ interface Hooks {
 export class CharmRow {
   readonly el = h('div.charms');
   private slips = new Map<string, HTMLElement>();
-  private readonly cords: HTMLElement[] = [];
   private charms: readonly CharmState[] = [];
 
   constructor(private readonly hooks: Hooks) {
     for (let i = 0; i < MAX_CHARMS; i++) this.el.append(h('div.slot', { style: `--i:${i}` }, S.emptySlot));
-    for (let i = 0; i < MAX_CHARMS - 1; i++) {
-      const cord = h('div.cord', { style: `--i:${i}`, hidden: true }, S.linkMark);
-      this.cords.push(cord);
-      this.el.append(cord);
-    }
   }
 
   show(charms: readonly CharmState[]): void {
@@ -54,43 +64,25 @@ export class CharmRow {
       el.remove();
       this.slips.delete(id);
     }
-    const levels = levelsOf(charms);
     charms.forEach((c, slot) => {
+      const def = CHARM_BY_ID[c.id]!;
       let el = this.slips.get(c.id);
       if (!el) {
-        el = h('button.slip', { type: 'button', 'data-id': c.id }, slipFace(c.id, c.value), h('div.tag'));
+        el = h('button.slip', { type: 'button', 'data-id': c.id }, slipFace(c));
+        el.querySelector('.amt')!.append(h('div.tag'));
         this.slips.set(c.id, el);
         this.grab(el, c.id);
         this.el.append(el);
       }
       el.style.setProperty('--i', String(slot));
-      const level = levels[slot]!;
-      const badge = el.querySelector('u')!;
-      badge.hidden = level < 2;
-      badge.textContent = S.level(level);
-      badge.classList.toggle('lifted', level > c.level);
-      el.setAttribute('aria-label', S.slip(CHARM_BY_ID[c.id]!.name, plainText(c.id, level)));
-      this.setValue(slot, c.value);
+      const amount = amountOf(c);
+      el.setAttribute('aria-label', S.slip(def.name, def.text(amount)));
+      const number = el.querySelector('.amt b')!;
+      const text = S.amount(def.op, amount);
+      if (number.textContent === text) return;
+      number.textContent = text;
+      number.animate([{ transform: 'scale(1.9)' }, { transform: 'none' }], { duration: 300, easing: 'ease-out' });
     });
-    this.cords.forEach((cord, i) => {
-      cord.hidden = !tied(charms, i);
-      if (!cord.hidden) cord.dataset.kind = String(CHARM_BY_ID[charms[i]!.id]!.kind);
-    });
-  }
-
-  cord(slot: number): HTMLElement {
-    return this.cords[slot]!;
-  }
-
-  setValue(slot: number, value: number): void {
-    const { id } = this.charms[slot]!;
-    const shows = CHARM_BY_ID[id]!.shows;
-    const em = this.at(slot).querySelector('em');
-    if (!em || !shows) return;
-    const text = S.op[shows](value);
-    if (em.textContent === text) return;
-    em.textContent = text;
-    em.animate([{ transform: 'scale(1.9)' }, { transform: 'none' }], { duration: 260, easing: 'ease-out' });
   }
 
   at(slot: number): HTMLElement {
@@ -101,15 +93,20 @@ export class CharmRow {
     this.charms.forEach((_, slot) => this.at(slot).classList.toggle(cls, slots.includes(slot)));
   }
 
-  /** Shows on each slip what it will do for the path being drawn. */
+  /** Shows on each slip what it will do for the path being drawn, or why it will do nothing. */
   preview(b: Breakdown | null): void {
     this.el.classList.toggle('previewing', b !== null);
     this.charms.forEach((_, slot) => {
       const mine = b?.fires.filter((f) => f.slot === slot) ?? [];
       const el = this.at(slot);
+      const tag = el.querySelector<HTMLElement>('.tag')!;
+      const miss = b?.misses[slot];
       el.classList.toggle('lit', mine.length > 0);
-      const labels = mine.map(fireLabel);
-      el.querySelector('.tag')!.textContent = labels.length > 2 ? `${labels[0]} ⋯${labels.length}` : labels.join(' ');
+      tag.dataset.op = mine[0]?.op ?? 'none';
+      tag.textContent = '';
+      const first = mine[0];
+      if (first) tag.append(h('small', null, mine.length > 1 ? S.repeat(mine.length) : S.box[first.op]), h('b', null, S.amount(first.op, first.value)));
+      else if (miss) tag.textContent = S.miss(miss);
     });
   }
 
@@ -123,7 +120,6 @@ export class CharmRow {
       start = null;
       el.style.removeProperty('--dx');
       el.classList.remove('held');
-      this.el.classList.remove('sorting');
       const from = slotOf();
       this.charms.forEach((c, i) => this.slips.get(c.id)!.style.setProperty('--i', String(i)));
       if (!commit) return;
@@ -146,7 +142,6 @@ export class CharmRow {
       const dx = e.clientX - start.x;
       if (!dragging && (Math.abs(dx) < 8 || !this.hooks.canDrag())) return;
       dragging = true;
-      this.el.classList.add('sorting');
       el.classList.add('held');
       el.style.setProperty('--dx', `${dx}px`);
       const from = slotOf();
