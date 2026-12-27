@@ -1,437 +1,331 @@
 /**
- * Plays the built app in a real browser: `npm run smoke`.
- * Move lists are searched for with the engine here, then performed on the page with touch drags,
- * and the page's state is compared with the engine's after every action.
+ * Plays the built page in a real browser: `npm run smoke`.
+ * Everything a player does is done with touch, and the page's state is compared with the engine's after every action.
  * Screenshots go to SMOKE_SHOTS (default: a new folder under the system temp directory).
  */
 import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { preview } from 'vite';
-import { CONTENT, NIGHTS } from '../src/content';
-import {
-  createGame,
-  isGaugeReady,
-  openCharmLines,
-  step,
-  validPlacements,
-  type Action,
-  type GameEvent,
-  type GameState,
-  type Night,
-  type Rules,
-} from '../src/core';
+import { CHARM_BY_ID } from '../src/content';
+import { COLS, createGame, longestPaths, scoreMove, step, type Action, type GameEvent, type GameState, type Kind } from '../src/core';
+import { STRATEGIES, arrange, bestMove } from './bot';
 
 const { chromium } = createRequire(import.meta.url)('playwright');
 const SHOTS = process.env.SMOKE_SHOTS ?? mkdtempSync(join(tmpdir(), 'soto-smoke-'));
 mkdirSync(SHOTS, { recursive: true });
 
-// ---- Finding games to play ----
+const problems: string[] = [];
+const ok = (text: string) => console.log(`ok · ${text}`);
+const reader = STRATEGIES.reader;
 
-let seed = 1;
-const random = () => ((seed = (seed * 48271) % 2147483647) / 2147483647);
+interface Point { x: number; y: number }
 
-function value(s: GameState): number {
-  if (s.status === 'won') return 1e6;
-  if (s.status === 'failed') return -1e6;
-  const { rows, cols } = s.rules;
-  let score = s.banishedTotal * 60;
-  for (const sp of s.spirits) score -= (sp.row + 1) ** 2 * 0.8;
-  const full = (r: number, c: number) => s.blocks[r][c] !== null || s.spirits.some((x) => x.row === r && x.col === c);
-  for (let r = 0; r < rows; r++) {
-    const n = Array.from({ length: cols }, (_, c) => full(r, c)).filter(Boolean).length;
-    score += (n * n) / 6 - n * 0.9;
+class Phone {
+  private constructor(readonly page: any, readonly cdp: any, readonly tag: string, readonly context: any) {}
+
+  static async open(browser: any, url: string, width: number, height: number, tag: string): Promise<Phone> {
+    const context = await browser.newContext({ viewport: { width, height }, deviceScaleFactor: 2, hasTouch: true, isMobile: true });
+    const page = await context.newPage();
+    page.on('console', (m: any) => ['error', 'warning'].includes(m.type()) && problems.push(`${tag}: ${m.text()}`));
+    page.on('pageerror', (e: Error) => problems.push(`${tag}: ${e.message}`));
+    page.on('request', (r: any) => !r.url().startsWith(new URL('.', url).href) && problems.push(`${tag}: request ${r.url()}`));
+    await page.goto(url);
+    return new Phone(page, await context.newCDPSession(page), tag, context);
   }
-  return score - validPlacements(s).filter((v, i) => s.hand[i] && v.length === 0).length * 40;
+
+  shot = (name: string) => this.page.screenshot({ path: join(SHOTS, `${this.tag}-${name}.png`) });
+  state = (): Promise<GameState> => this.page.evaluate('window.__chain.state');
+  load = (s: GameState) => this.page.evaluate((x: GameState) => (window as any).__chain.load(x), s);
+  idle = () => this.page.waitForFunction('!window.__chain.busy');
+  touch = (type: string, p?: Point) => this.cdp.send('Input.dispatchTouchEvent', { type, touchPoints: p ? [p] : [] });
+
+  async centre(selector: string, nth = 0): Promise<Point> {
+    const box = await this.page.locator(selector).nth(nth).boundingBox();
+    assert(box, `${selector} is on screen`);
+    return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+  }
+  async tap(selector: string, nth = 0): Promise<void> {
+    const p = await this.centre(selector, nth);
+    await this.touch('touchStart', p);
+    await this.touch('touchEnd');
+    await this.page.waitForTimeout(30);
+  }
+  async slide(points: Point[], steps = 3): Promise<void> {
+    for (let i = 1; i < points.length; i++) {
+      const [a, b] = [points[i - 1]!, points[i]!];
+      for (let k = 1; k <= steps; k++) {
+        await this.touch('touchMove', { x: a.x + ((b.x - a.x) * k) / steps, y: a.y + ((b.y - a.y) * k) / steps });
+        // A quick finger crosses an orb in about 30 ms; anything faster and the browser itself merges touches away.
+        await this.page.waitForTimeout(10);
+      }
+    }
+  }
+  async cells(path: number[]): Promise<Point[]> {
+    const box = await this.page.locator('.board').boundingBox();
+    const s = box.width / COLS;
+    return path.map((c) => ({ x: box.x + ((c % COLS) + 0.5) * s, y: box.y + (Math.floor(c / COLS) + 0.5) * s }));
+  }
+  /** Draws a path; `hold` keeps the finger down. */
+  async draw(path: number[], hold = false): Promise<void> {
+    const points = await this.cells(path);
+    await this.touch('touchStart', points[0]);
+    await this.slide(points, 2);
+    if (!hold) await this.touch('touchEnd');
+  }
+  /** Waits until exactly these orbs are on the path. The browser hands out touch moves once per frame. */
+  async linked(path: number[]): Promise<void> {
+    const want = [...path].sort((a, b) => a - b).join();
+    const on = () => [...document.querySelectorAll('.orb')].flatMap((o, i) => (o.classList.contains('on') ? [i] : [])).join();
+    for (let i = 0; i < 20 && (await this.page.evaluate(on)) !== want; i++) await this.page.waitForTimeout(25);
+    assert.equal(await this.page.evaluate(on), want, `the finger links ${path.join()}`);
+  }
+  async result(): Promise<number> {
+    return Number((await this.page.locator('.result b').textContent()).replaceAll(',', ''));
+  }
+
+  /** Performs an action by touch and checks the page against the engine. */
+  async play(s: GameState, a: Action, skip = false): Promise<GameState> {
+    const want = step(s, a);
+    assert.equal(want.error, undefined);
+    if (a.type === 'move') {
+      await this.draw(a.path, true);
+      await this.linked(a.path);
+      assert.equal(await this.result(), scoreMove(s, a.path)!.total, 'the preview is exact');
+      await this.touch('touchEnd');
+      if (skip) await this.tap('.stage');
+    } else if (a.type === 'take') {
+      await this.tap('.cards > *', a.index);
+      if (a.replace !== undefined) {
+        await this.page.waitForSelector('.choosing');
+        await this.touch('touchStart', await this.slip(s, a.replace));
+        await this.touch('touchEnd');
+        await this.tap('.panel .btn.main');
+      }
+      await this.page.waitForTimeout(60);
+    } else if (a.type === 'order') {
+      const from = await this.slip(s, a.from);
+      await this.touch('touchStart', from);
+      await this.slide([from, await this.slip(s, a.to)], 5);
+      await this.touch('touchEnd');
+      await this.page.waitForTimeout(200);
+    } else await this.tap(`[data-act="${a.type}"]`);
+    await this.idle();
+    assert.deepEqual(await this.state(), want.state, `the page agrees after ${JSON.stringify(a)}`);
+    return want.state;
+  }
+  slip(s: GameState, slot: number): Promise<Point> {
+    return this.centre(`.slip[aria-label^="${CHARM_BY_ID[s.charms[slot]!.id]!.name}."]`);
+  }
 }
 
-function choose(s: GameState, bad: boolean): Action {
-  if (s.status === 'picking') {
-    // Next to an owned charm when possible, so that links come up.
-    const rows = openCharmLines(s).filter((l) => l.axis === 'row' && l.index >= 3 && l.index <= 7);
-    const near = rows.filter((l) => s.charms.some((c) => c.line?.axis === 'row' && Math.abs(c.line.index - l.index) === 1));
-    const lines = near.length > 0 ? near : rows;
-    return { type: 'pickCharm', offer: Math.floor(random() * s.offers.length), line: lines[Math.floor(random() * lines.length)] };
-  }
-  const options: Action[] = [];
-  if (isGaugeReady(s)) {
-    for (const sp of s.spirits) options.push({ type: 'useGauge', axis: 'row', index: sp.row });
-    if (options.length === 0) for (let i = 0; i < s.rules.rows; i++) if (s.blocks[i].some((b) => b)) options.push({ type: 'useGauge', axis: 'row', index: i });
-  }
-  validPlacements(s).forEach((cells, slot) => cells.forEach((c) => options.push({ type: 'place', slot: slot as 0 | 1 | 2, ...c })));
-  const score = (a: Action) => (bad ? -1 : 1) * value(step(s, a).state) + random() * 6;
-  return options.map((a) => ({ a, v: score(a) })).sort((x, y) => y.v - x.v)[0].a;
+function plan(s: GameState): Action {
+  return s.status === 'stall' ? reader.shop(s, () => 0) : { type: 'move', path: bestMove(s) };
 }
-
-interface Plan {
-  night: Night;
-  rules: Partial<Rules>;
-  actions: Action[];
-  events: GameEvent[];
+function ordering(s: GameState): Action[] {
+  const want = arrange(s.charms, s).map((c) => c.id);
+  const actions: Action[] = [];
+  for (let to = 0; to < want.length; to++) {
+    const from = s.charms.findIndex((c) => c.id === want[to]);
+    if (from === to) continue;
+    actions.push({ type: 'order', from, to });
+    s = step(s, actions.at(-1)!).state;
+  }
+  return actions;
 }
-
-/** Searches for a game that ends as wanted. */
-function plan(night: Night, rules: Partial<Rules>, bad: boolean, good: (end: GameState, events: GameEvent[]) => boolean, tries = 60): Plan | null {
-  for (let i = 0; i < tries; i++) {
-    let s = createGame(night, rules, CONTENT);
-    const actions: Action[] = [];
+/** Finds a seed whose night is won, with an upgrade, a bought charm and one sent away from a full row. */
+function winningSeed(): number {
+  for (let seed = 1; seed < 400; seed++) {
+    let s = createGame(seed);
     const events: GameEvent[] = [];
-    while ((s.status === 'playing' || s.status === 'picking') && actions.length < 120) {
-      const a = choose(s, bad);
+    while (s.status === 'play' || s.status === 'stall') {
+      const a = plan(s);
+      if (a.type === 'leave') for (const o of ordering(s)) s = step(s, o).state;
       const r = step(s, a);
-      assert.equal(r.error, undefined);
-      actions.push(a);
       events.push(...r.events);
       s = r.state;
     }
-    if (good(s, events)) return { night, rules, actions, events };
+    const took = events.filter((e) => e.type === 'took');
+    if (s.status === 'won' && took.some((e) => e.upgraded) && took.some((e) => e.cost) && took.some((e) => e.sentAway)) return seed;
   }
-  return null;
+  throw new Error('no winning seed');
 }
+const SEED = winningSeed();
 
-const linkedFire = (events: GameEvent[]) => events.some((e) => e.type === 'charmFired' && e.linked);
-/** A linked fire in the clear that a placement itself makes, not in a trap later that turn. */
-const linkedByPlacing = (events: GameEvent[]) =>
-  events.some((e, i) => {
-    if (e.type !== 'linesCleared' || e.source !== 'place') return false;
-    const end = events.findIndex((x, j) => j > i && !['spiritBanished', 'charmFired', 'spiritFrozen', 'coinsChanged', 'gaugeChanged', 'shieldChanged', 'peekChanged'].includes(x.type));
-    return linkedFire(events.slice(i, end < 0 ? undefined : end));
-  });
-
-// ---- Driving the page ----
-
-const server = await preview({ preview: { port: 0, host: '127.0.0.1' }, logLevel: 'error' });
-const url = server.resolvedUrls!.local[0];
+const server = await preview({ preview: { port: 0, host: '127.0.0.1' }, logLevel: 'silent' });
+const url = `${server.resolvedUrls!.local[0]}`;
 const browser = await chromium.launch();
-const problems: string[] = [];
-let shots = 0;
-
-async function open(options: { width?: number; height?: number; touch?: boolean; init?: string } = {}) {
-  const { width = 390, height = 844, touch = true, init } = options;
-  const context = await browser.newContext({ viewport: { width, height }, hasTouch: touch, isMobile: touch, deviceScaleFactor: 2 });
-  if (init) await context.addInitScript(init);
-  const page = await context.newPage();
-  page.on('pageerror', (e: Error) => problems.push(`page error: ${e.message}`));
-  page.on('console', (m: any) => ['error', 'warning'].includes(m.type()) && problems.push(`console ${m.type()}: ${m.text()}`));
-  page.on('request', (r: any) => !r.url().startsWith(url) && !r.url().startsWith('data:') && problems.push(`outside request: ${r.url()}`));
-  await page.goto(url);
-  const cdp = await context.newCDPSession(page);
-  const touchTo = (type: string, x?: number, y?: number) =>
-    cdp.send('Input.dispatchTouchEvent', { type, touchPoints: x === undefined ? [] : [{ x, y }] });
-  const tap = async (selector: string, times = 1) => {
-    for (let i = 0; i < times; i++) await page.locator(selector).first().tap();
-  };
-  const shot = async (name: string) => {
-    await page.waitForTimeout(220); // Let overlays fade in.
-    await page.screenshot({ path: join(SHOTS, `${String(++shots).padStart(2, '0')}-${name}.png`) });
-  };
-  const state = (): Promise<GameState> => page.evaluate('window.__soto.state');
-  const idle = () => page.waitForFunction('!window.__soto.busy');
-
-  /** Drags a piece by touch and stops above the board, before letting go. */
-  const hold = async (a: Action & { type: 'place' }) => {
-    // Read in one go: the hand is redrawn right after the first layout.
-    const box = await page.evaluate(`document.querySelector('.slot[data-slot="${a.slot}"]').getBoundingClientRect().toJSON()`);
-    const from = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
-    const to = await page.evaluate(`window.__soto.touchPoint(${a.slot},${a.row},${a.col})`);
-    await touchTo('touchStart', from.x, from.y);
-    for (let i = 1; i <= 4; i++) await touchTo('touchMove', from.x + ((to.x - from.x) * i) / 4, from.y + ((to.y - from.y) * i) / 4);
-  };
-  const perform = async (a: Action) => {
-    if (a.type === 'place') {
-      await hold(a);
-      await touchTo('touchEnd');
-    } else if (a.type === 'useGauge') {
-      await tap('.tool.gauge');
-      await tap(`[data-line="${a.axis}${a.index}"]`);
-    } else if (a.type === 'pickCharm') {
-      await tap(`[data-offer="${a.offer}"]`);
-      if (a.line && (await page.locator('.handle').count())) {
-        await tap(`[data-line="${a.line.axis}${a.line.index}"]`);
-        await tap('.prompt .btn.main');
-      }
-    } else if (a.type === 'continue') await tap('.continue');
-    else if (a.type === 'undo') await tap('.tool.undo');
-    else await tap('.reroll');
-  };
-  return { page, context, touchTo, tap, shot, state, idle, hold, perform };
-}
-type Tab = Awaited<ReturnType<typeof open>>;
-
-/** Set by a `before` hook that already made the move itself. */
-let performed = false;
-
-/** Performs actions by touch and checks the page agrees with the engine each time. */
-async function follow(tab: Tab, start: GameState, actions: Action[], before?: (a: Action, s: GameState, i: number) => Promise<void>, played = 0) {
-  let s = start;
-  for (const [i, a] of actions.entries()) {
-    await before?.(a, s, i);
-    if (performed) performed = false;
-    else await tab.perform(a);
-    s = step(s, a).state;
-    await tab.page.waitForFunction(`window.__soto.session?.actions.length >= ${i + 1 + played}`, null, { timeout: 5000 });
-    await tab.idle();
-    assert.deepEqual(await tab.state(), JSON.parse(JSON.stringify(s)), `state after ${JSON.stringify(a)}`);
-  }
-  return s;
-}
-
-/** Nothing on screen may be cut off or need scrolling. */
-async function checkFit(tab: Tab, label: string) {
-  const bad: string[] = await tab.page.evaluate(`(() => {
-    const app = document.querySelector('#app').getBoundingClientRect();
-    const out = [];
-    for (const el of document.querySelectorAll('.hud > *, .pill, .tool, .next, .slot, .cell, .gate, .marker, .slip, .box, .box .btn, .prompt')) {
-      const r = el.getBoundingClientRect();
-      if (r.width && (r.left < app.left - 1 || r.right > app.right + 1 || r.top < app.top - 1 || r.bottom > app.bottom + 1)) out.push(el.className);
-    }
-    const stage = document.querySelector('.stage')?.getBoundingClientRect(), board = document.querySelector('.board')?.getBoundingClientRect();
-    if (stage && (board.top < stage.top - 1 || board.bottom > stage.bottom + 1)) out.push('board taller than its space');
-    if (document.documentElement.scrollHeight > innerHeight) out.push('page scrolls');
-    return out;
-  })()`);
-  assert.deepEqual(bad, [], `${label}: cut off`);
-}
-
-const ok = (text: string) => console.log(`  ok  ${text}`);
-
 try {
-  const longNight = NIGHTS.find((n) => n.watches.length === 3 && n.charms.length > 0) ?? NIGHTS[NIGHTS.length - 1];
+  for (const [width, height] of [[390, 844], [360, 640]] as const) {
+    const phone = await Phone.open(browser, url, width, height, `${width}`);
+    await phone.shot('01-start');
+    await phone.tap('.overlay .btn.main');
+    await phone.page.waitForTimeout(200);
+    await phone.shot('02-opening-stall');
+    await phone.tap('.card', 1);
+    await phone.page.waitForTimeout(400);
+    assert.equal((await phone.state()).charms.length, 1, 'the first charm is taken before the first move');
+    await phone.tap('[data-act="leave"]');
+    await phone.page.waitForTimeout(700);
+    await phone.shot('02-first-move');
+    assert.equal(await phone.page.evaluate('document.scrollingElement.scrollHeight <= innerHeight && document.documentElement.scrollWidth <= innerWidth'), true, 'nothing scrolls');
+    const orb = await phone.page.locator('.orb').first().boundingBox();
+    assert(orb.width >= 44, `orbs are big enough: ${orb.width}`);
 
-  // 1. First launch, list, prep, a whole night by touch.
-  let win: Plan | null = null;
-  for (const rules of [{}, { targetScale: 0.75 }, { targetScale: 0.5 }] as Partial<Rules>[]) {
-    win ??= plan(longNight, rules, false, (end, ev) => end.status === 'won' && linkedByPlacing(ev) && ev.some((e) => e.type === 'linesCleared' && e.source === 'gauge'));
+    // Undo by going back over the previous orb, and cancel by letting go of a short path.
+    let s = await phone.state();
+    const long = longestPaths(s.board).sort((a, b) => b.length - a.length)[0]!;
+    const points = await phone.cells(long);
+    await phone.draw(long.slice(0, 4), true);
+    if (long.length >= 4) {
+      await phone.page.waitForTimeout(50);
+      assert.equal(await phone.page.locator('.orb.on').count(), 4);
+      await phone.slide([points[3]!, points[2]!, points[1]!]);
+    }
+    await phone.page.waitForTimeout(50);
+    assert.equal(await phone.page.locator('.orb.on').count(), 2, 'dragging back undoes');
+    await phone.touch('touchEnd');
+    assert.deepEqual(await phone.state(), s, 'a short path does nothing');
+
+    // A plain move without charms is quick.
+    await phone.load({ ...s, charms: [], left: 1000 });
+    const began = Date.now();
+    await phone.draw(long.slice(0, 3));
+    const released = Date.now();
+    await phone.idle();
+    ok(`${width}×${height}: a plain move takes ${Date.now() - released} ms (drawn in ${released - began} ms)`);
+
+    // A whole night by touch, winning.
+    s = createGame(SEED);
+    await phone.load(s);
+    let replaced = 0;
+    const seen = new Set<string>();
+    const once = async (name: string, when: boolean): Promise<void> => {
+      if (!when || seen.has(name)) return;
+      seen.add(name);
+      await phone.page.waitForTimeout(500);
+      await phone.shot(name);
+    };
+    while (s.status === 'play' || s.status === 'stall') {
+      const a = plan(s);
+      if (s.stall) {
+        const owned = (id: string | null): boolean => s.charms.some((c) => c.id === id);
+        await once('03-stall-early', s.spirit === 1);
+        await once('03-stall-duplicate', s.spirit > 2 && s.stall.offer.some(owned));
+        await once('03-stall-buying', s.spirit > 3 && !s.stall.free);
+      }
+      if (a.type === 'take' && a.replace !== undefined && !replaced++) {
+        await phone.tap('.cards > *', a.index);
+        await phone.touch('touchStart', await phone.slip(s, a.replace));
+        await phone.touch('touchEnd');
+        await phone.page.waitForTimeout(100);
+        await phone.shot('04-replace');
+        await phone.tap('.panel .btn');
+      }
+      if (a.type === 'move' && s.spirit === 7) {
+        await phone.draw(a.path, true);
+        await phone.linked(a.path);
+        await phone.shot('05-drag-late');
+        await phone.touch('touchEnd');
+        await phone.idle();
+        s = step(s, a).state;
+        continue;
+      }
+      if (a.type === 'leave') for (const o of ordering(s)) s = await phone.play(s, o);
+      s = await phone.play(s, a, s.moves % 3 === 1);
+    }
+    assert.equal(s.status, 'won');
+    assert(replaced > 0);
+    await phone.page.waitForTimeout(700);
+    await phone.shot('06-won');
+    ok(`${width}×${height}: won a night by touch in ${s.moves} moves, best move ${s.best!.total}, ${replaced} charm(s) sent away`);
+    await phone.tap('.overlay .btn.main');
+    assert.equal((await phone.state()).status, 'stall');
+
+    // Losing: no charms.
+    s = createGame(3);
+    await phone.load(s);
+    while (s.status === 'play' || s.status === 'stall') {
+      if (s.steps === 1 && s.status === 'play') await phone.shot('07-last-step');
+      s = await phone.play(s, s.status === 'stall' ? { type: 'leave' } : { type: 'move', path: bestMove(s).slice(0, 3) });
+    }
+    assert.equal(s.status, 'lost');
+    await phone.page.waitForTimeout(200);
+    await phone.shot('08-lost');
+    await phone.tap('.overlay .btn:not(.main)');
+    assert.deepEqual(await phone.state(), createGame(3), 'the same night starts over');
+
+    // Tapping a slip explains it; help and mute.
+    const row: GameState = { ...step(createGame(5), { type: 'leave' }).state, spirit: 4, left: 3000, charms: ['scholar', 'echo', 'bridge', 'tie', 'kin'].map((id, i) => ({ id, level: 1 + (i % 2), value: id === 'scholar' ? 14 : 0 })) };
+    await phone.load(row);
+    await phone.tap('.slip', 2);
+    await phone.shot('09-slip-info');
+    assert.match(await phone.page.locator('.note').textContent(), /다리부/);
+    await phone.tap('.icon', 0);
+    await phone.tap('.icon', 1);
+    await phone.shot('10-help');
+    await phone.tap('.overlay .btn.main');
+    ok(`${width}×${height}: loses, retries, explains charms`);
+    await phone.context.close();
   }
-  assert.ok(win, 'found no winning game to play');
-  const tab = await open();
-  await tab.shot('first-launch-help');
-  await tab.tap('.help .btn.main');
-  await tab.shot('list');
-  if (Object.keys(win.rules).length) await tab.page.evaluate(`localStorage.setItem('soto.prefs', '${JSON.stringify({ rules: win.rules, helpSeen: true })}')`).then(() => tab.page.reload());
-  assert.equal(await tab.page.locator('.night').count(), NIGHTS.length);
-  await tab.tap(`[data-night="${win.night.id}"]`);
-  await tab.shot('prep');
-  await tab.tap('.start');
-  const first = createGame(win.night, win.rules, CONTENT);
-  assert.deepEqual(await tab.state(), first);
-  await checkFit(tab, '390x844');
 
-  // The night opens with a pick, over a board that shows what is standing there.
-  assert.equal(first.status, 'picking');
-  assert.equal(await tab.page.locator('.spirit').count(), first.spirits.length);
-  assert.ok(first.spirits.length > 0);
-  await tab.shot('opening-pick');
-  const opening = win.actions[0] as Action & { type: 'pickCharm' };
-  await tab.tap(`[data-offer="${opening.offer}"]`);
-  await tab.shot('opening-line');
-  await checkFit(tab, 'opening line');
-  await tab.tap('.prompt .btn');
-  await tab.perform(opening);
-  const opened = step(first, opening).state;
-  await tab.idle();
-  assert.deepEqual(await tab.state(), JSON.parse(JSON.stringify(opened)));
-  ok('opening pick with the starting board in view');
-
-  // A drop outside the board, or where nothing fits, changes nothing.
-  await tab.touchTo('touchStart', 70, 780);
-  await tab.touchTo('touchMove', 200, 700);
-  await tab.touchTo('touchMove', 200, 30);
-  await tab.touchTo('touchEnd');
-  await tab.page.waitForTimeout(250);
-  assert.deepEqual(await tab.state(), JSON.parse(JSON.stringify(opened)));
-  assert.equal(await tab.page.locator('.ghost').count(), 0);
-  ok('a drop outside the board returns the piece');
-
-  const seen = new Set<string>();
-  const once = async (name: string, take: () => Promise<unknown>) => {
-    if (seen.has(name)) return;
-    seen.add(name);
-    await take();
+  // The long sequence, frame by frame.
+  const phone = await Phone.open(browser, url, 390, 844, 'late');
+  const path = [13, 14, 21, 22, 27];
+  const board = createGame(11).board.map((k, i) => (path.includes(i) ? 0 : k === 0 ? 4 : k)) as Kind[];
+  const late: GameState = {
+    ...step(createGame(11), { type: 'leave' }).state, board, spirit: 8, left: 90000, steps: 1, coins: 9, prevKind: 0, moves: 20,
+    charms: [['tie', 2], ['kin', 1], ['patience', 2], ['echo', 1], ['brink', 2]].map(([id, level]) => ({ id: String(id), level: Number(level), value: 0 })),
   };
-  const half = Math.floor(win.actions.length / 2);
-  await follow(tab, opened, win.actions.slice(1), async (a, s, i) => {
-    if (i === 6) await tab.shot('mid-game');
-    if (i === half) {
-      await tab.page.reload();
-      assert.deepEqual(await tab.state(), JSON.parse(JSON.stringify(s)), 'state after reload');
-      if (await tab.page.locator('.help').count()) assert.fail('help shown again');
-      await tab.shot('resumed');
-      ok('reload in mid-game resumes');
-    }
-    if (a.type === 'pickCharm') {
-      await once('pick', async () => {
-        await tab.shot('charm-pick');
-        await checkFit(tab, 'charm pick');
-        await tab.tap(`[data-offer="${a.offer}"]`);
-        assert.ok((await tab.page.locator('.handle.linked').count()) > 0, 'lines that link are marked');
-        await tab.shot('charm-line');
-        await tab.tap(`[data-line="${a.line!.axis}${a.line!.index}"]`);
-        await tab.shot('charm-line-chosen');
-        await checkFit(tab, 'charm line');
-        await tab.tap('.prompt .btn');
-      });
-    }
-    if (a.type === 'useGauge') {
-      await once('gauge', async () => {
-        await tab.shot('gauge-ready');
-        await tab.tap('.tool.gauge');
-        await tab.shot('gauge-choose');
-        await tab.tap('.prompt .btn');
-        assert.equal(await tab.page.locator('.handle').count(), 0, 'gauge mode can be cancelled');
-      });
-    }
-    if (a.type === 'place') {
-      const { events } = step(s, a);
-      if (linkedByPlacing(events)) {
-        await once('linked', async () => {
-          assert.ok((await tab.page.locator('.tie').count()) > 0, 'linked charms are tied together');
-          await tab.hold(a);
-          assert.ok((await tab.page.locator('.slip.lit.linked').count()) > 0, 'linked charms light up in the preview');
-          await tab.shot('drag-preview-linked');
-          await tab.touchTo('touchCancel');
-          await tab.page.waitForTimeout(250);
-          // A spark must travel along the link while the move plays.
-          await tab.page.evaluate(`new MutationObserver((list) => {
-            for (const m of list) for (const n of m.addedNodes) if (n.classList?.contains('spark')) window.__spark = true;
-          }).observe(document.querySelector('.slips'), { childList: true })`);
-          await tab.perform(a);
-          for (let n = 1; n <= 8; n++) {
-            await tab.page.waitForTimeout(60);
-            await tab.page.screenshot({ path: join(SHOTS, `linked-fire-${n}.png`) });
-          }
-          await tab.idle();
-          assert.ok(await tab.page.evaluate('window.__spark === true'), 'a linked fire plays as a chain');
-          performed = true;
-        });
-      }
-      if (performed) return;
-      const clears = events[1]?.type === 'linesCleared' && events[2]?.type === 'spiritBanished';
-      if (clears) {
-        await once('clear', async () => {
-          await tab.hold(a);
-          assert.ok((await tab.page.locator('.line.will').count()) > 0, 'clearing lines are highlighted');
-          assert.ok((await tab.page.locator('.doomed').count()) > 0, 'banished spirits are marked');
-          await tab.shot('drag-preview-clear');
-          await tab.touchTo('touchCancel');
-          await tab.page.waitForTimeout(250);
-          assert.deepEqual(await tab.state(), JSON.parse(JSON.stringify(s)), 'a cancelled touch changes nothing');
-        });
-      }
-    }
-  }, 1);
-  assert.ok(seen.has('linked') && seen.has('clear') && seen.has('pick') && seen.has('gauge'), `seen: ${[...seen]}`);
-  await tab.shot('win');
-  await checkFit(tab, 'win');
-  ok(`won ${win.night.name} with ${win.actions.length} touch actions${win.rules.targetScale ? ` at ${win.rules.targetScale}× targets` : ""} (clear with a spirit, linked charms, gauge)`);
-  await tab.tap('.win .row .btn');
-  assert.equal(await tab.page.locator('.night em').count(), 1);
-  assert.equal(await tab.page.locator('.resume').count(), 0);
-  await tab.context.close();
-
-  // 2. Losing at the gate, reloading on the fail screen, continuing, undoing.
-  const lastNight = NIGHTS[NIGHTS.length - 1];
-  const lose = plan(lastNight, {}, true, (end) => end.failReason === 'gate')!;
-  assert.ok(lose, 'found no losing game');
-  const small = await open({ width: 360, height: 640 });
-  await small.tap('.help .btn.main');
-  await small.tap(`[data-night="${lose.night.id}"]`);
-  await small.shot('prep-360x640');
-  await small.tap('.start');
-  await checkFit(small, '360x640');
-  await small.shot('opening-pick-360x640');
-  await small.tap('[data-offer="0"]');
-  await small.shot('opening-line-360x640');
-  await checkFit(small, 'opening line 360x640');
-  await small.tap('.prompt .btn');
-  let s = await follow(small, createGame(lose.night, {}, CONTENT), lose.actions.slice(0, 3));
-  await small.perform({ type: 'undo' });
-  s = step(s, { type: 'undo' }).state;
-  await small.idle();
-  assert.deepEqual(await small.state(), JSON.parse(JSON.stringify(s)));
-  ok('undo');
-  await small.page.evaluate('window.__soto.setTempo(0)');
-  let steps = 0;
-  for (; s.status !== 'failed' && steps < 150; steps++) {
-    const a = choose(s, true);
-    await small.perform(a);
-    s = step(s, a).state;
-    await small.page.waitForFunction(`window.__soto.session.actions.length === ${steps + 5}`);
-    await small.idle();
-  }
-  assert.equal(s.status, 'failed');
-  await small.page.waitForTimeout(400);
-  await small.shot('fail-360x640');
-  await checkFit(small, 'fail 360x640');
-  assert.ok(
-    await small.page.evaluate(`document.querySelector('.gate').getBoundingClientRect().bottom <= document.querySelector('.fail').getBoundingClientRect().top`),
-    'the whole board stays in view on the fail overlay',
-  );
-  await small.page.reload();
-  assert.equal(await small.page.locator('.fail').count(), 1, 'a failed game resumes on the fail overlay');
-  await small.perform({ type: 'continue' });
-  s = step(s, { type: 'continue' }).state;
-  await small.idle();
-  assert.deepEqual(await small.state(), JSON.parse(JSON.stringify(s)));
-  await small.page.waitForTimeout(400);
-  await small.shot('continued-360x640');
-  ok(`lost ${lastNight.name}`);
-  ok('lose, reload on the fail overlay, continue');
-  await small.context.close();
-
-  // 3. The experiment panel, equipped charms, no storage, the host's reload hook.
-  const none = await open({
-    // A string, because compiled functions refer to helpers the page does not have.
-    init: `
-      Object.defineProperty(window, 'localStorage', { get() { throw new Error('blocked'); } });
-      window.claude = { hot: { ready: (f) => f({}), snapshot: (f) => { window.__take = f; } } };
-    `,
+  await phone.load(late);
+  const total = scoreMove(late, path)!.total;
+  await phone.draw(path, true);
+  await phone.shot('00-drag');
+  const frames: { data: string; at: number }[] = [];
+  phone.cdp.on('Page.screencastFrame', (f: any) => {
+    frames.push({ data: f.data, at: f.metadata.timestamp * 1000 });
+    void phone.cdp.send('Page.screencastFrameAck', { sessionId: f.sessionId });
   });
-  await none.tap('.help .btn.main');
-  await none.tap('.row .btn:last-child');
-  await none.page.locator('[data-rule="charmMode"] select').selectOption('equipped');
-  for (let i = 0; i < 3; i++) await none.tap('[data-rule="targetScale"] .icon:last-child ~ .icon, [data-rule="targetScale"] .icon:first-child');
-  await none.tap('[data-rule="gaugeMax"] .icon:first-child', 8);
-  await none.shot('lab');
-  await checkFit(none, 'lab');
-  await none.tap('.lab .row .btn:last-child');
-  const rules: Partial<Rules> = { charmMode: 'equipped', targetScale: 0.25, gaugeMax: 2 };
-  const equipped = plan(longNight, rules, false, (end) => end.status === 'won')!;
-  await none.tap(`[data-night="${longNight.id}"]`);
-  await none.shot('prep-with-overrides');
-  await none.tap('.start');
-  const picked = equipped.actions.findIndex((a, i) => i > 0 && a.type === 'pickCharm');
-  const mid = await follow(none, createGame(longNight, rules, CONTENT), equipped.actions.slice(0, picked + 1));
-  assert.equal(await none.page.locator('.owned .chip').count(), 2);
-  await none.shot('equipped');
-  const kept = await none.page.evaluate('window.__take()');
-  assert.deepEqual(kept.save.state, JSON.parse(JSON.stringify(mid)));
-  ok('experiment panel, one-tap charms, blocked storage, reload hook');
-  await none.tap('.icon.menu');
-  await none.shot('menu');
-  await none.tap('.menusheet .btn:nth-of-type(4)');
-  assert.equal(await none.page.locator('.help .combos li').count(), 2, 'help lists the combinations that apply');
-  await none.shot('help-in-game');
-  await none.context.close();
+  await phone.cdp.send('Page.startScreencast', { format: 'jpeg', quality: 80, maxWidth: 390, maxHeight: 844 });
+  await phone.touch('touchEnd');
+  const start = Date.now();
+  await phone.idle();
+  const took = Date.now() - start;
+  await phone.cdp.send('Page.stopScreencast');
+  // Contact sheets: 12 frames each, about 90 ms apart.
+  const kept: typeof frames = [];
+  for (const f of frames) if (!kept.length || f.at - kept.at(-1)!.at >= 90) kept.push(f);
+  const sheet = await browser.newPage({ viewport: { width: 1200, height: 1340 } });
+  for (let i = 0; i < kept.length; i += 12) {
+    await sheet.setContent(
+      `<body style="margin:0;background:#000;color:#fff;font:14px sans-serif;display:grid;grid-template-columns:repeat(6,200px)">${kept
+        .slice(i, i + 12)
+        .map((f) => `<div>${Math.round(f.at - kept[0]!.at)} ms<img width="198" src="data:image/jpeg;base64,${f.data}"></div>`)
+        .join('')}</body>`,
+    );
+    await sheet.screenshot({ path: join(SHOTS, `late-sheet-${1 + i / 12}.png`), clip: { x: 0, y: 0, width: 1200, height: 900 } });
+  }
+  ok(`a ${total}-point move with ${scoreMove(late, path)!.fires.length} firings takes ${took} ms (${frames.length} frames)`);
+  await phone.context.close();
 
-  const kidnap = await browser.newContext({ viewport: { width: 1280, height: 800 } });
-  await kidnap.addInitScript(`window.claude = { hot: { ready: (f) => f(${JSON.stringify(kept)}), snapshot() {} } }`);
-  const wide = await kidnap.newPage();
+  // Mouse on a wide window, and the single file straight from disk.
+  const wide = await browser.newPage({ viewport: { width: 1280, height: 960 } });
   await wide.goto(url);
-  assert.deepEqual(await wide.evaluate('window.__soto.state'), kept.save.state, 'resumes from the host snapshot');
-  // One placement with the mouse.
-  const slot = await wide.locator('.slot .piece').first().boundingBox();
-  await wide.mouse.move(slot.x + slot.width / 2, slot.y + slot.height / 2);
-  await wide.mouse.down();
-  const cells = validPlacements(mid)[mid.hand.findIndex((p, i) => p && validPlacements(mid)[i].length > 0)];
-  const target = await wide.locator('.cell').nth(cells[0].row * mid.rules.cols + cells[0].col).boundingBox();
-  await wide.mouse.move(target.x + 30, target.y + 60, { steps: 6 });
-  await wide.screenshot({ path: join(SHOTS, `${++shots}-desktop-mouse-drag.png`) });
-  await wide.mouse.up();
-  await wide.waitForFunction('!window.__soto.busy');
-  ok('desktop window resumes from the host snapshot');
+  await wide.locator('.overlay .btn.main').click();
+  await wide.locator('.card').first().click();
+  await wide.waitForTimeout(500);
+  await wide.screenshot({ path: join(SHOTS, 'wide.png') });
+  const file = await Phone.open(browser, pathToFileURL(resolve('dist/artifact/index.html')).href, 390, 844, 'file');
+  await file.tap('.overlay .btn.main');
+  await file.tap('.card', 0);
+  await file.page.waitForTimeout(100);
+  await file.tap('[data-act="leave"]');
+  const s = await file.state();
+  await file.play(s, { type: 'move', path: bestMove(s) });
+  ok('the single file plays from disk');
 
   assert.deepEqual(problems, []);
   console.log(`smoke passed · screenshots in ${SHOTS}`);

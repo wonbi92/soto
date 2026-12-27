@@ -11,8 +11,9 @@
     "build": "vite build",
     "test": "vitest run",
     "typecheck": "tsc --noEmit",
-    "smoke": "vite build && tsx scripts/smoke.ts",
-    "build:single": "vite build && node scripts/single-file.mjs"
+    "smoke": "npm run build:single && tsx scripts/smoke.ts",
+    "build:single": "vite build && node scripts/single-file.mjs",
+    "sim": "tsx scripts/sim.ts"
   },
   "devDependencies": {
     "@types/node": "^26.6.12",
