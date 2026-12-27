@@ -49,7 +49,10 @@ function value(s: GameState): number {
 
 function choose(s: GameState, bad: boolean): Action {
   if (s.status === 'picking') {
-    const lines = openCharmLines(s).filter((l) => l.axis === 'row' && l.index >= 3);
+    // Next to an owned charm when possible, so that links come up.
+    const rows = openCharmLines(s).filter((l) => l.axis === 'row' && l.index >= 3 && l.index <= 7);
+    const near = rows.filter((l) => s.charms.some((c) => c.line?.axis === 'row' && Math.abs(c.line.index - l.index) === 1));
+    const lines = near.length > 0 ? near : rows;
     return { type: 'pickCharm', offer: Math.floor(random() * s.offers.length), line: lines[Math.floor(random() * lines.length)] };
   }
   const options: Action[] = [];
@@ -70,8 +73,8 @@ interface Plan {
 }
 
 /** Searches for a game that ends as wanted. */
-function plan(night: Night, rules: Partial<Rules>, bad: boolean, good: (end: GameState, events: GameEvent[]) => boolean): Plan | null {
-  for (let i = 0; i < 60; i++) {
+function plan(night: Night, rules: Partial<Rules>, bad: boolean, good: (end: GameState, events: GameEvent[]) => boolean, tries = 60): Plan | null {
+  for (let i = 0; i < tries; i++) {
     let s = createGame(night, rules, CONTENT);
     const actions: Action[] = [];
     const events: GameEvent[] = [];
@@ -88,7 +91,14 @@ function plan(night: Night, rules: Partial<Rules>, bad: boolean, good: (end: Gam
   return null;
 }
 
-const has = (events: GameEvent[], type: GameEvent['type']) => events.some((e) => e.type === type);
+const linkedFire = (events: GameEvent[]) => events.some((e) => e.type === 'charmFired' && e.linked);
+/** A linked fire in the clear that a placement itself makes, not in a trap later that turn. */
+const linkedByPlacing = (events: GameEvent[]) =>
+  events.some((e, i) => {
+    if (e.type !== 'linesCleared' || e.source !== 'place') return false;
+    const end = events.findIndex((x, j) => j > i && !['spiritBanished', 'charmFired', 'spiritFrozen', 'coinsChanged', 'gaugeChanged', 'shieldChanged', 'peekChanged'].includes(x.type));
+    return linkedFire(events.slice(i, end < 0 ? undefined : end));
+  });
 
 // ---- Driving the page ----
 
@@ -110,7 +120,9 @@ async function open(options: { width?: number; height?: number; touch?: boolean;
   const cdp = await context.newCDPSession(page);
   const touchTo = (type: string, x?: number, y?: number) =>
     cdp.send('Input.dispatchTouchEvent', { type, touchPoints: x === undefined ? [] : [{ x, y }] });
-  const tap = (selector: string) => page.locator(selector).first().tap();
+  const tap = async (selector: string, times = 1) => {
+    for (let i = 0; i < times; i++) await page.locator(selector).first().tap();
+  };
   const shot = async (name: string) => {
     await page.waitForTimeout(220); // Let overlays fade in.
     await page.screenshot({ path: join(SHOTS, `${String(++shots).padStart(2, '0')}-${name}.png`) });
@@ -148,14 +160,18 @@ async function open(options: { width?: number; height?: number; touch?: boolean;
 }
 type Tab = Awaited<ReturnType<typeof open>>;
 
+/** Set by a `before` hook that already made the move itself. */
+let performed = false;
+
 /** Performs actions by touch and checks the page agrees with the engine each time. */
-async function follow(tab: Tab, start: GameState, actions: Action[], before?: (a: Action, s: GameState, i: number) => Promise<void>) {
+async function follow(tab: Tab, start: GameState, actions: Action[], before?: (a: Action, s: GameState, i: number) => Promise<void>, played = 0) {
   let s = start;
   for (const [i, a] of actions.entries()) {
     await before?.(a, s, i);
-    await tab.perform(a);
+    if (performed) performed = false;
+    else await tab.perform(a);
     s = step(s, a).state;
-    await tab.page.waitForFunction(`window.__soto.session?.actions.length >= ${i + 1}`, null, { timeout: 5000 });
+    await tab.page.waitForFunction(`window.__soto.session?.actions.length >= ${i + 1 + played}`, null, { timeout: 5000 });
     await tab.idle();
     assert.deepEqual(await tab.state(), JSON.parse(JSON.stringify(s)), `state after ${JSON.stringify(a)}`);
   }
@@ -187,7 +203,7 @@ try {
   // 1. First launch, list, prep, a whole night by touch.
   let win: Plan | null = null;
   for (const rules of [{}, { targetScale: 0.75 }, { targetScale: 0.5 }] as Partial<Rules>[]) {
-    win ??= plan(longNight, rules, false, (end, ev) => end.status === 'won' && has(ev, 'charmFired') && ev.some((e) => e.type === 'linesCleared' && e.source === 'gauge'));
+    win ??= plan(longNight, rules, false, (end, ev) => end.status === 'won' && linkedByPlacing(ev) && ev.some((e) => e.type === 'linesCleared' && e.source === 'gauge'));
   }
   assert.ok(win, 'found no winning game to play');
   const tab = await open();
@@ -203,13 +219,29 @@ try {
   assert.deepEqual(await tab.state(), first);
   await checkFit(tab, '390x844');
 
+  // The night opens with a pick, over a board that shows what is standing there.
+  assert.equal(first.status, 'picking');
+  assert.equal(await tab.page.locator('.spirit').count(), first.spirits.length);
+  assert.ok(first.spirits.length > 0);
+  await tab.shot('opening-pick');
+  const opening = win.actions[0] as Action & { type: 'pickCharm' };
+  await tab.tap(`[data-offer="${opening.offer}"]`);
+  await tab.shot('opening-line');
+  await checkFit(tab, 'opening line');
+  await tab.tap('.prompt .btn');
+  await tab.perform(opening);
+  const opened = step(first, opening).state;
+  await tab.idle();
+  assert.deepEqual(await tab.state(), JSON.parse(JSON.stringify(opened)));
+  ok('opening pick with the starting board in view');
+
   // A drop outside the board, or where nothing fits, changes nothing.
   await tab.touchTo('touchStart', 70, 780);
   await tab.touchTo('touchMove', 200, 700);
   await tab.touchTo('touchMove', 200, 30);
   await tab.touchTo('touchEnd');
   await tab.page.waitForTimeout(250);
-  assert.deepEqual(await tab.state(), first);
+  assert.deepEqual(await tab.state(), JSON.parse(JSON.stringify(opened)));
   assert.equal(await tab.page.locator('.ghost').count(), 0);
   ok('a drop outside the board returns the piece');
 
@@ -220,7 +252,7 @@ try {
     await take();
   };
   const half = Math.floor(win.actions.length / 2);
-  await follow(tab, first, win.actions, async (a, s, i) => {
+  await follow(tab, opened, win.actions.slice(1), async (a, s, i) => {
     if (i === 6) await tab.shot('mid-game');
     if (i === half) {
       await tab.page.reload();
@@ -234,6 +266,7 @@ try {
         await tab.shot('charm-pick');
         await checkFit(tab, 'charm pick');
         await tab.tap(`[data-offer="${a.offer}"]`);
+        assert.ok((await tab.page.locator('.handle.linked').count()) > 0, 'lines that link are marked');
         await tab.shot('charm-line');
         await tab.tap(`[data-line="${a.line!.axis}${a.line!.index}"]`);
         await tab.shot('charm-line-chosen');
@@ -252,6 +285,29 @@ try {
     }
     if (a.type === 'place') {
       const { events } = step(s, a);
+      if (linkedByPlacing(events)) {
+        await once('linked', async () => {
+          assert.ok((await tab.page.locator('.tie').count()) > 0, 'linked charms are tied together');
+          await tab.hold(a);
+          assert.ok((await tab.page.locator('.slip.lit.linked').count()) > 0, 'linked charms light up in the preview');
+          await tab.shot('drag-preview-linked');
+          await tab.touchTo('touchCancel');
+          await tab.page.waitForTimeout(250);
+          // A spark must travel along the link while the move plays.
+          await tab.page.evaluate(`new MutationObserver((list) => {
+            for (const m of list) for (const n of m.addedNodes) if (n.classList?.contains('spark')) window.__spark = true;
+          }).observe(document.querySelector('.slips'), { childList: true })`);
+          await tab.perform(a);
+          for (let n = 1; n <= 8; n++) {
+            await tab.page.waitForTimeout(60);
+            await tab.page.screenshot({ path: join(SHOTS, `linked-fire-${n}.png`) });
+          }
+          await tab.idle();
+          assert.ok(await tab.page.evaluate('window.__spark === true'), 'a linked fire plays as a chain');
+          performed = true;
+        });
+      }
+      if (performed) return;
       const clears = events[1]?.type === 'linesCleared' && events[2]?.type === 'spiritBanished';
       if (clears) {
         await once('clear', async () => {
@@ -265,18 +321,19 @@ try {
         });
       }
     }
-  });
-  assert.ok(seen.has('clear') && seen.has('pick') && seen.has('gauge'), `seen: ${[...seen]}`);
+  }, 1);
+  assert.ok(seen.has('linked') && seen.has('clear') && seen.has('pick') && seen.has('gauge'), `seen: ${[...seen]}`);
   await tab.shot('win');
   await checkFit(tab, 'win');
-  ok(`won ${win.night.name} with ${win.actions.length} touch actions (clear with a spirit, charms, gauge)`);
+  ok(`won ${win.night.name} with ${win.actions.length} touch actions${win.rules.targetScale ? ` at ${win.rules.targetScale}× targets` : ""} (clear with a spirit, linked charms, gauge)`);
   await tab.tap('.win .row .btn');
   assert.equal(await tab.page.locator('.night em').count(), 1);
   assert.equal(await tab.page.locator('.resume').count(), 0);
   await tab.context.close();
 
   // 2. Losing at the gate, reloading on the fail screen, continuing, undoing.
-  const lose = plan(longNight, {}, true, (end) => end.failReason === 'gate')!;
+  const lastNight = NIGHTS[NIGHTS.length - 1];
+  const lose = plan(lastNight, {}, true, (end) => end.failReason === 'gate')!;
   assert.ok(lose, 'found no losing game');
   const small = await open({ width: 360, height: 640 });
   await small.tap('.help .btn.main');
@@ -284,7 +341,12 @@ try {
   await small.shot('prep-360x640');
   await small.tap('.start');
   await checkFit(small, '360x640');
-  let s = await follow(small, createGame(lose.night, {}, CONTENT), lose.actions.slice(0, 2));
+  await small.shot('opening-pick-360x640');
+  await small.tap('[data-offer="0"]');
+  await small.shot('opening-line-360x640');
+  await checkFit(small, 'opening line 360x640');
+  await small.tap('.prompt .btn');
+  let s = await follow(small, createGame(lose.night, {}, CONTENT), lose.actions.slice(0, 3));
   await small.perform({ type: 'undo' });
   s = step(s, { type: 'undo' }).state;
   await small.idle();
@@ -296,13 +358,17 @@ try {
     const a = choose(s, true);
     await small.perform(a);
     s = step(s, a).state;
-    await small.page.waitForFunction(`window.__soto.session.actions.length === ${steps + 4}`);
+    await small.page.waitForFunction(`window.__soto.session.actions.length === ${steps + 5}`);
     await small.idle();
   }
   assert.equal(s.status, 'failed');
   await small.page.waitForTimeout(400);
   await small.shot('fail-360x640');
   await checkFit(small, 'fail 360x640');
+  assert.ok(
+    await small.page.evaluate(`document.querySelector('.gate').getBoundingClientRect().bottom <= document.querySelector('.fail').getBoundingClientRect().top`),
+    'the whole board stays in view on the fail overlay',
+  );
   await small.page.reload();
   assert.equal(await small.page.locator('.fail').count(), 1, 'a failed game resumes on the fail overlay');
   await small.perform({ type: 'continue' });
@@ -311,6 +377,7 @@ try {
   assert.deepEqual(await small.state(), JSON.parse(JSON.stringify(s)));
   await small.page.waitForTimeout(400);
   await small.shot('continued-360x640');
+  ok(`lost ${lastNight.name}`);
   ok('lose, reload on the fail overlay, continue');
   await small.context.close();
 
@@ -326,7 +393,7 @@ try {
   await none.tap('.row .btn:last-child');
   await none.page.locator('[data-rule="charmMode"] select').selectOption('equipped');
   for (let i = 0; i < 3; i++) await none.tap('[data-rule="targetScale"] .icon:last-child ~ .icon, [data-rule="targetScale"] .icon:first-child');
-  await none.tap('[data-rule="gaugeMax"] .icon:first-child');
+  await none.tap('[data-rule="gaugeMax"] .icon:first-child', 8);
   await none.shot('lab');
   await checkFit(none, 'lab');
   await none.tap('.lab .row .btn:last-child');
@@ -335,15 +402,18 @@ try {
   await none.tap(`[data-night="${longNight.id}"]`);
   await none.shot('prep-with-overrides');
   await none.tap('.start');
-  const picked = equipped.actions.findIndex((a) => a.type === 'pickCharm');
+  const picked = equipped.actions.findIndex((a, i) => i > 0 && a.type === 'pickCharm');
   const mid = await follow(none, createGame(longNight, rules, CONTENT), equipped.actions.slice(0, picked + 1));
-  assert.equal(await none.page.locator('.owned .chip').count(), 1);
+  assert.equal(await none.page.locator('.owned .chip').count(), 2);
   await none.shot('equipped');
   const kept = await none.page.evaluate('window.__take()');
   assert.deepEqual(kept.save.state, JSON.parse(JSON.stringify(mid)));
   ok('experiment panel, one-tap charms, blocked storage, reload hook');
   await none.tap('.icon.menu');
   await none.shot('menu');
+  await none.tap('.menusheet .btn:nth-of-type(4)');
+  assert.equal(await none.page.locator('.help .combos li').count(), 2, 'help lists the combinations that apply');
+  await none.shot('help-in-game');
   await none.context.close();
 
   const kidnap = await browser.newContext({ viewport: { width: 1280, height: 800 } });

@@ -2,7 +2,8 @@ import { createGame, spiritPeriod, watchTarget, type Night, type Rules } from '.
 import { CONTENT, NIGHTS } from '../content';
 import { spiritEl } from './board';
 import { button, h } from './dom';
-import { charmDef } from './panels';
+import { activeCombos, charmTimes } from './combos';
+import { charmDef, comboList } from './panels';
 import { watchName } from './playback';
 import type { Prefs } from './store';
 import { CHARM_MARK, S } from './strings';
@@ -31,7 +32,7 @@ export function listScreen(options: {
           'button.night',
           { type: 'button', 'data-night': night.id, onclick: () => onNight(night) },
           h('b', null, night.name),
-          h('span', null, S.list.summary(night.watches.length, night.watches.reduce((sum, w) => sum + w.target, 0))),
+          h('span', null, S.list.summary(night.watches.length, night.watches.reduce((sum, w) => sum + w.target, 0), charmTimes(night).count)),
           prefs.cleared.includes(night.id) && h('em', null, S.list.cleared),
         ),
       ),
@@ -56,6 +57,13 @@ export function prepScreen(options: {
     [...new Set([...(i === 0 ? (night.spirits ?? []) : []), ...night.watches[i].spawns].map((s) => s.kind))];
   const kinds = [...new Set(night.watches.flatMap((_, i) => kindsOf(i)))];
   const changed = Object.keys(rules).length;
+  const times = charmTimes(night);
+  const moments = [times.opening && S.prep.atStart, ...times.after.map((i) => S.prep.after(watchName(i)))].filter(Boolean).join(', ');
+  const combos = times.count > 0 ? activeCombos(night, state.rules) : [];
+  const standing = kinds.flatMap((kind) => {
+    const count = state.spirits.filter((s) => s.kind === kind).length;
+    return count > 0 ? [S.prep.standingKind(state.defs.spirits[kind].name, count)] : [];
+  });
   const charms = [...new Set(night.charms)].map((id) => charmDef(id as Parameters<typeof charmDef>[0]));
   const when = state.rules.charmMode === 'line' ? S.pick.whenLine : S.pick.whenAny;
   return h(
@@ -83,11 +91,16 @@ export function prepScreen(options: {
       ...kinds.map((kind) =>
         h('div.info', null, spiritEl(kind), h('b', null, state.defs.spirits[kind].name), h('span', null, S.prep.speed(spiritPeriod(state, kind)))),
       ),
+      standing.length > 0 && h('p.when', null, S.prep.standing(standing.join(', '))),
+      times.count > 0 && h('p.gives', null, S.prep.charmCount(times.count, moments)),
+      combos.length > 0 && h('h2', null, S.combo.heading),
+      combos.length > 0 && times.count < 2 && h('p.when', null, S.combo.single),
+      combos.length > 0 && comboList(combos),
       h('h2', null, S.prep.charms),
-      charms.length === 0 || night.watches.length < 2
+      times.count === 0
         ? h('p', null, charms.length === 0 ? S.prep.noCharms : S.prep.oneWatch)
         : h('p.when', null, when),
-      ...(night.watches.length < 2 ? [] : charms).map((def) =>
+      ...(times.count === 0 ? [] : charms).map((def) =>
         h('div.info', null, h('span.seal', null, CHARM_MARK[def.id]), h('b', null, def.name), h('span', null, def.effect)),
       ),
       h('p.small', null, S.prep.board(state.rules.rows, state.rules.cols)),

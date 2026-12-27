@@ -15,7 +15,8 @@ export const S = {
   list: {
     heading: '밤 고르기',
     resume: (night: string) => `${night} 이어서 하기`,
-    summary: (watches: number, target: number) => `고비 ${watches}개 · 귀신 ${target}마리`,
+    summary: (watches: number, target: number, charms: number) =>
+      `고비 ${watches}개 · 귀신 ${target}마리${charms > 0 ? ` · 부적 ${charms}장` : ''}`,
     cleared: '넘긴 밤',
     help: '노는 방법',
     lab: '실험 패널',
@@ -30,6 +31,11 @@ export const S = {
     charms: '나올 수 있는 부적',
     noCharms: '이 밤에는 부적이 나오지 않아요.',
     oneWatch: '고비가 하나뿐이라 부적을 고를 일이 없어요.',
+    charmCount: (count: number, times: string) => `부적 ${count}장을 골라요: ${times}`,
+    atStart: '시작할 때',
+    after: (watch: string) => `${watch} 뒤`,
+    standing: (kinds: string) => `시작할 때 판에 이미 ${kinds}가 서 있어요.`,
+    standingKind: (name: string, count: number) => `${name} ${count}마리`,
     board: (rows: number, cols: number) => `판 크기: 가로 ${cols}칸, 세로 ${rows}칸`,
     lab: (count: number) => `실험 패널에서 바꾼 규칙 ${count}개가 적용돼요.`,
     replaces: (night: string) => `시작하면 하던 판(${night})은 사라져요.`,
@@ -46,6 +52,7 @@ export const S = {
     turns: (n: number) => `${n}턴`,
     frozen: (n: number) => `멈춤${n}`,
     owned: '가진 부적',
+    more: (n: number) => `+${n}`,
     banishMark: '쫓음',
   },
 
@@ -68,6 +75,28 @@ export const S = {
     delayed: '한 턴 늦게 와요',
     gaugeFull: '액땜 준비!',
     push: '귀신을 밀어냈어요',
+    linked: '함께 발동!',
+    sweep: (n: number) => `한꺼번에 ${n}마리!`,
+    gauge3: (n: number) => `액땜 +${n}`,
+  },
+
+  combo: {
+    heading: '부적 조합',
+    inPlay: '이 밤의 부적 조합',
+    single: '이 밤에는 부적을 1장만 받아서, 아래 조합은 아직 쓸 일이 없어요.',
+    sweep: '한 줄만 지워도 멈춘 귀신까지 쫓음',
+    gauge: '액땜 +3',
+    card: (other: string, gain: string) => `${other}와 함께면 ${gain}`,
+    linked: (names: string) => `${names}와 이어져 함께 발동`,
+    legend: (marks: string) => `초록 화살표는 이미 붙인 부적(${marks})과 이어지는 줄이에요.`,
+    nowLinked: (names: string) => `지금 ${names}와 이어져 있어요.`,
+  },
+
+  preview: {
+    fires: '발동',
+    freeze: (n: number) => `멈춤 ${n}마리`,
+    banish: (n: number) => `쫓음 ${n}마리`,
+    gauge: (n: number) => `액땜 +${n}`,
   },
 
   line: {
@@ -84,9 +113,11 @@ export const S = {
   pick: {
     passed: (watch: string) => `${watch}을 넘겼어요`,
     next: (watch: string, target: number) => `이제 ${watch}: 귀신 ${target}마리`,
+    opening: '밤을 시작하기 전에',
     choose: '부적 한 장을 골라요',
-    reroll: (cost: number) => `다시 뽑기 · 엽전 ${cost}개`,
-    coins: (n: number) => `가진 엽전 ${n}개`,
+    nth: (n: number, all: number) => `${all}장 중 ${n}번째`,
+    reroll: (cost: number) => `다시 뽑기 (엽전 ${cost})`,
+    coins: (n: number) => `엽전 ${n}개`,
     whenLine: '붙인 줄을 지우면',
     whenAny: '아무 줄이나 지우면',
   },
@@ -96,13 +127,13 @@ export const S = {
   fail: {
     title: { gate: '귀신이 대문을 넘었어요', stuck: '놓을 자리가 없어요' } satisfies Record<FailReason, string>,
     body: {
-      gate: '맨 아랫줄에 있던 귀신이 한 칸 더 내려왔어요.',
-      stuck: '남은 조각 중 판에 들어가는 것이 없어요.',
+      gate: '맨 아랫줄 귀신이 한 칸 더 내려왔어요.',
+      stuck: '남은 조각이 들어갈 자리가 없어요.',
     } satisfies Record<FailReason, string>,
-    left: (watch: string, n: number) => `${watch} 목표까지 ${n}마리 남았어요.`,
-    leftAll: (n: number) => `닭이 울 때까지는 모두 ${n}마리예요.`,
+    left: (watch: string, n: number) => `${watch} 목표까지 ${n}마리`,
+    leftAll: (n: number) => `닭이 울 때까지 ${n}마리`,
     continue: '광고 보고 이어하기',
-    continueNote: '아직 광고는 없어요. 누르면 바로 이어져요.',
+    continueNote: '(아직 광고 없이 바로 이어져요)',
     gives: {
       gate: '대문 앞 귀신을 위로 밀어내요.',
       stuck: '가장 많이 찬 줄 2개를 비워요.',
@@ -151,11 +182,14 @@ export const S = {
 
   lab: {
     title: '실험 패널',
-    intro: '바꾼 값은 밤을 새로 시작할 때 적용돼요.',
+    intro: '바꾼 값은 밤을 새로 시작할 때 적용돼요. 밤마다 따로 정해 둔 규칙도 있는데, 여기서 바꾸면 그 값 대신 쓰여요.',
+    nightSets: (list: string) => `밤 설정: ${list}`,
+    thisNight: (value: string) => `이 밤이 정한 값: ${value}`,
+    varies: '밤마다',
     changed: '바꿈',
     revert: '원래대로',
-    reset: '모두 기본값으로',
-    restart: '이 규칙으로 처음부터',
+    reset: '모두 되돌리기',
+    restart: '새로 시작',
     running: '지금 판에 적용된 규칙',
     on: '켬',
     off: '끔',
@@ -166,7 +200,6 @@ export const S = {
   resumed: '하던 판을 이어서 열었어요',
   undone: '한 수 되돌렸어요',
   crashed: '저장된 판을 열 수 없어 목록으로 돌아왔어요',
-  sentence: { charm: (name: string, when: string, effect: string) => `${name}: ${when} ${effect}` },
 };
 
 export const RULE_LABEL: Record<keyof Rules, string> = {

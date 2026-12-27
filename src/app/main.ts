@@ -1,4 +1,4 @@
-import { DEFAULT_RULES, replay, resolveRules, type Action, type ActionError, type Night, type Rules } from '../core';
+import { replay, resolveRules, type Action, type ActionError, type Night, type Rules } from '../core';
 import { CONTENT, NIGHTS } from '../content';
 import { h } from './dom';
 import { helpPanel, labPanel } from './panels';
@@ -136,10 +136,11 @@ class App {
   }
 
   private openHelp(): void {
+    const night = this.play?.session.night ?? this.prep;
     const panel = helpPanel(() => {
       panel.remove();
       this.store.setPrefs({ helpSeen: true });
-    });
+    }, night ? { night, rules: this.play?.state.rules ?? resolveRules(night, this.store.prefs.rules) } : null);
     this.root.append(panel);
   }
 
@@ -147,7 +148,7 @@ class App {
     const { play, prep } = this;
     const night = play?.session.night ?? prep;
     const panel = labPanel({
-      base: night ? resolveRules(night) : { ...DEFAULT_RULES },
+      night: night ?? null,
       override: this.store.prefs.rules,
       running: play?.state.rules ?? null,
       onChange: (rules) => this.store.setPrefs({ rules }),

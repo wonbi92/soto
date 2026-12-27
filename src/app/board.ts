@@ -1,6 +1,8 @@
 import {
+  hasCombo,
   isEmpty,
   lineCells,
+  spiritPeriod,
   upcomingSpawns,
   type Cell,
   type GameState,
@@ -8,6 +10,7 @@ import {
   type OwnedCharm,
   type Spirit,
 } from '../core';
+import { lineKey } from './combos';
 import { h, pulse } from './dom';
 import { CHARM_MARK, S } from './strings';
 
@@ -23,14 +26,17 @@ export interface Preview {
   cells: Cell[];
   valid: boolean;
   lines: Line[];
-  /** Spirits that would be banished. */
+  /** Spirits that would be banished, by the line or by a charm. */
   spirits: number[];
-  /** Charms (by index) that would fire. */
-  charms: number[];
+  /** Spirits that would be frozen. */
+  frozen: number[];
+  /** Charms that would fire. */
+  charms: { index: number; linked: boolean }[];
+  /** How much the gauge would gain. */
+  gauge: number;
 }
 
 const at = (row: number, col: number) => `--r:${row};--c:${col}`;
-const lineKey = (line: Line) => `${line.axis}${line.index}`;
 
 /** A spirit's body. */
 export function spiritEl(kind: string): HTMLElement {
@@ -113,7 +119,17 @@ export class BoardView {
       this.setTimer(state, s);
     }
     this.syncMarkers(state);
-    this.syncSlips(state.charms);
+    // A spirit that got past the gate stays halfway through it for as long as the game is lost.
+    for (const s of state.spirits) {
+      const through =
+        state.status === 'failed' &&
+        state.failReason === 'gate' &&
+        s.row === state.rules.rows - 1 &&
+        s.frozen === 0 &&
+        s.timer === spiritPeriod(state, s.kind);
+      this.spiritEls.get(s.id)?.classList.toggle('escaped', through);
+    }
+    this.syncSlips(state);
     this.syncGate(state, state.shield);
   }
 
@@ -189,6 +205,12 @@ export class BoardView {
     this.gate.classList.add('breached');
   }
 
+  /** Brings spirits back from the gate, for a game that goes on. */
+  unescape(): void {
+    for (const el of this.spiritEls.values()) el.classList.remove('escaped');
+    this.gate.classList.remove('breached');
+  }
+
   private showBadge(el: HTMLElement, text: string, frozen: boolean): void {
     const badge = el.querySelector('.badge')!;
     if (badge.textContent !== text) {
@@ -220,8 +242,20 @@ export class BoardView {
     }
   }
 
-  private syncSlips(charms: OwnedCharm[]): void {
+  private syncSlips(state: GameState): void {
+    const { charms } = state;
     this.slips.replaceChildren();
+    // Charms on neighbouring lines share a green tray, with a knot where they meet.
+    if (hasCombo(state, 'link')) {
+      charms.forEach((a, i) =>
+        charms.forEach((b, j) => {
+          if (!a.line || !b.line || a.line.axis !== b.line.axis || b.line.index !== a.line.index + 1) return;
+          const props = { style: `--i:${a.line.index}`, 'data-tie': `${Math.min(i, j)}-${Math.max(i, j)}` };
+          this.slips.prepend(h(`i.tie.${a.line.axis}`, props));
+          this.slips.append(h(`i.knot.${a.line.axis}`, props));
+        }),
+      );
+    }
     charms.forEach((charm, i) => {
       if (!charm.line) return;
       this.slips.append(
@@ -239,9 +273,45 @@ export class BoardView {
   }
 
   /** Attaches a newly picked charm with a stamp. */
-  addSlip(charms: OwnedCharm[], index: number): void {
-    this.syncSlips(charms);
+  addSlip(state: GameState, index: number): void {
+    this.syncSlips(state);
     pulse(this.slip(index), 'stamp', 450);
+    this.slips.querySelectorAll('.knot').forEach((el) => {
+      if ((el as HTMLElement).dataset.tie!.split('-').includes(String(index))) pulse(el, 'travel', 500);
+    });
+  }
+
+  /** Sends a spark along the link between two neighbouring charms. */
+  travel(from: number, to: number, ms: number): void {
+    const [a, b] = [this.slip(from), this.slip(to)];
+    if (!a || !b) return;
+    const box = this.slips.getBoundingClientRect();
+    const middle = (el: Element) => {
+      const r = el.getBoundingClientRect();
+      return `${r.left + r.width / 2 - box.left}px ${r.top + r.height / 2 - box.top}px`;
+    };
+    const knot = this.slips.querySelector(`.knot[data-tie="${Math.min(from, to)}-${Math.max(from, to)}"]`);
+    pulse(knot, 'travel', 400);
+    const spark = h('i.spark');
+    this.slips.append(spark);
+    spark.animate([{ translate: middle(a) }, { translate: middle(b) }], { duration: Math.max(1, ms), fill: 'both', easing: 'ease-in' });
+    setTimeout(() => spark.remove(), ms + 60);
+  }
+
+  stamp(index: number): void {
+    pulse(this.slip(index), 'fire', 450);
+  }
+
+  /** Marks spirits just before a charm banishes them. */
+  doom(ids: number[]): void {
+    for (const id of ids) this.spiritEls.get(id)?.classList.add('doomed');
+  }
+
+  /** A floating text beside a charm's slip, or in the middle when it has none. */
+  floatAtLine(text: string, line: Line | null, cls = ''): void {
+    if (!line) this.float(text, this.rows / 2, this.cols / 2 - 0.5, cls);
+    else if (line.axis === 'row') this.float(text, line.index, 1.2, cls);
+    else this.float(text, 0.4, line.index, cls);
   }
 
   syncGate(state: GameState, shield: number): void {
@@ -271,13 +341,18 @@ export class BoardView {
   /** Shows where the dragged piece would land and what it would do. */
   setPreview(preview: Preview | null): void {
     this.marks.replaceChildren();
-    this.spirits.querySelectorAll('.doomed').forEach((el) => el.classList.remove('doomed'));
-    this.slips.querySelectorAll('.lit').forEach((el) => el.classList.remove('lit'));
+    this.spirits.querySelectorAll('.doomed, .chilled').forEach((el) => el.classList.remove('doomed', 'chilled'));
+    this.slips.querySelectorAll('.lit').forEach((el) => el.classList.remove('lit', 'linked'));
     if (!preview) return;
     for (const line of preview.lines) this.marks.append(this.lineEl(line, 'will'));
     for (const c of preview.cells) this.marks.append(h(preview.valid ? 'i.land' : 'i.land.bad', { style: at(c.row, c.col) }));
     for (const id of preview.spirits) this.spiritEls.get(id)?.classList.add('doomed');
-    for (const i of preview.charms) this.slip(i)?.classList.add('lit');
+    for (const id of preview.frozen) this.spiritEls.get(id)?.classList.add('chilled');
+    const lit = new Set(preview.charms.map((c) => c.index));
+    for (const { index, linked } of preview.charms) this.slip(index)?.classList.add('lit', ...(linked ? ['linked'] : []));
+    this.slips.querySelectorAll<HTMLElement>('[data-tie]').forEach((el) => {
+      if (el.dataset.tie!.split('-').every((i) => lit.has(Number(i)))) el.classList.add('lit');
+    });
   }
 
   private lineEl(line: Line, cls: string): HTMLElement {
@@ -306,22 +381,33 @@ export class BoardView {
   /**
    * Shows a handle at the end of every allowed line. Sliding a finger over handles highlights
    * their lines; lifting it on one chooses it. Tapping a cell chooses its row, and tapping again its column.
+   * `links` names the charms that a line would be linked with; those handles look different.
    */
-  chooseLine(state: GameState, lines: Line[], mode: 'gauge' | 'charm', onChoose: (line: Line) => void): void {
+  chooseLine(
+    state: GameState,
+    lines: Line[],
+    mode: 'gauge' | 'charm',
+    onChoose: (line: Line) => void,
+    links: Map<string, OwnedCharm[]> = new Map(),
+    /** What clearing a line would do, for `gauge`. */
+    effects?: (line: Line) => Omit<Preview, 'cells' | 'valid' | 'lines'>,
+  ): void {
     this.stopChoosing();
     this.el.classList.add('choosing');
     const allowed = new Map(lines.map((line) => [lineKey(line), line]));
     for (const line of lines) {
+      const near = links.get(lineKey(line));
+      const here = state.charms.find((c) => c.line && lineKey(c.line) === lineKey(line));
       this.handles.append(
         h(
-          `button.handle.${line.axis}.${mode}`,
+          `button.handle.${line.axis}.${mode}${near ? '.linked' : ''}${here ? '.charmed' : ''}`,
           {
             type: 'button',
             style: `--i:${line.index}`,
             'data-line': lineKey(line),
             'aria-label': S.line.chosen(line.axis, line.index + 1),
           },
-          line.axis === 'row' ? '▶' : '▼',
+          near ? `+${near.map((c) => CHARM_MARK[c.id]).join('')}` : here ? CHARM_MARK[here.id] : line.axis === 'row' ? '▶' : '▼',
         ),
       );
     }
@@ -332,7 +418,7 @@ export class BoardView {
     let last: Line | null = null;
     const show = (line: Line | null) => {
       last = line;
-      this.showChoice(state, line, mode);
+      this.showChoice(line, mode, effects);
     };
     let down = false;
     const onMove = (e: PointerEvent) => {
@@ -366,15 +452,13 @@ export class BoardView {
     }
   }
 
-  private showChoice(state: GameState, line: Line | null, mode: 'gauge' | 'charm'): void {
+  private showChoice(line: Line | null, mode: 'gauge' | 'charm', effects?: (line: Line) => Omit<Preview, 'cells' | 'valid' | 'lines'>): void {
     this.handles.querySelectorAll('.on').forEach((el) => el.classList.remove('on'));
     this.setPreview(null);
     if (!line) return;
     this.handles.querySelector(`[data-line="${lineKey(line)}"]`)?.classList.add('on');
-    this.marks.append(this.lineEl(line, mode === 'gauge' ? 'will' : 'chosen'));
-    if (mode === 'gauge') {
-      for (const s of state.spirits) if (s[line.axis] === line.index) this.spiritEls.get(s.id)?.classList.add('doomed');
-    }
+    if (mode === 'gauge' && effects) this.setPreview({ cells: [], valid: true, lines: [line], ...effects(line) });
+    else this.marks.append(this.lineEl(line, 'chosen'));
   }
 
   stopChoosing(): void {

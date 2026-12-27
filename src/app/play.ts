@@ -15,10 +15,11 @@ import {
   type Rules,
 } from '../core';
 import { CHARMS, CONTENT } from '../content';
-import { BoardView, filledLines } from './board';
+import { BoardView, filledLines, type Preview } from './board';
+import { charmName, choiceText, lineKey, linkLines } from './combos';
 import { button, h, pulse, put } from './dom';
-import { DragControl } from './drag';
-import { failPanel, menuPanel, pickPanel, winPanel } from './panels';
+import { DragControl, clearEffects } from './drag';
+import { charmPanel, failPanel, menuPanel, pickPanel, winPanel } from './panels';
 import { pieceEl, pieceSize } from './pieces';
 import { playEvents, watchName, type Shown } from './playback';
 import type { Store } from './store';
@@ -57,6 +58,8 @@ export class PlayScreen {
   private gone = false;
   /** Space the board was last fitted into. */
   private size = '';
+  /** Gauge value in the last drawing, to show what is new. */
+  private gaugeDrawn = 0;
   private shown: Shown;
   /** `gauge`: the player is choosing the line to clear. */
   private mode: 'normal' | 'gauge' | 'charm' = 'normal';
@@ -65,6 +68,8 @@ export class PlayScreen {
   private readonly toolsEl = h('div.tools');
   private readonly handEl = h('div.hand');
   private readonly ownedEl = h('div.owned');
+  /** Says what the dragged piece would set off. Lies over the tools, which are idle during a drag. */
+  private readonly previewEl = h('div.forecast');
   private readonly promptEl = h('div.prompt');
   private readonly overlayEl = h('div.overlay');
   private readonly board: BoardView;
@@ -77,10 +82,13 @@ export class PlayScreen {
   ) {
     this.shown = this.realNumbers();
     this.board = new BoardView((charm) => {
-      const def = CHARMS.find((c) => c.id === charm.id)!;
-      if (this.mode === 'normal') host.toast(S.sentence.charm(def.name, S.pick.whenLine, def.effect));
+      if (this.mode !== 'normal' || this.busy) return;
+      const panel = charmPanel(this.state, charm, () => panel.remove());
+      this.el.append(panel);
     });
     this.stageEl.append(this.board.el);
+    this.previewEl.hidden = true;
+    this.toolsEl.append(this.previewEl);
     this.el.append(this.hudEl, this.ownedEl, this.stageEl, this.toolsEl, this.handEl, this.promptEl, this.overlayEl);
     this.drag = new DragControl(
       this.el,
@@ -88,6 +96,7 @@ export class PlayScreen {
       () => this.state,
       () => !this.busy && this.mode === 'normal' && this.state.status === 'playing' && !this.overlayEl.firstChild,
       (action) => void this.dispatch(action),
+      (preview) => this.showForecast(preview),
     );
     // Keeps iOS from scrolling or zooming the page under a drag.
     this.el.addEventListener('touchmove', (e) => e.preventDefault(), { passive: false });
@@ -131,8 +140,9 @@ export class PlayScreen {
     }
 
     this.busy = true;
-    this.setMode('normal');
     this.overlayEl.replaceChildren();
+    this.el.classList.remove('sheeted');
+    this.setMode('normal');
     this.renderTools();
     if (action.type === 'place') this.handEl.children[action.slot]?.replaceChildren();
     if (action.type === 'undo') this.host.toast(S.undone);
@@ -144,12 +154,13 @@ export class PlayScreen {
           shown: this.shown,
           hud: (bump) => {
             this.renderHud(bump);
-            if (bump === 'gauge') this.renderTools(true);
+            if (bump === 'gauge') this.renderTools();
           },
           fireOwned: (index) => pulse(this.ownedEl.querySelectorAll('.chip')[index], 'fire', 500),
           banner: (text) => this.banner(text),
           handShake: () => pulse(this.handEl, 'shake', 500),
           sleep: (ms) => new Promise((done) => setTimeout(done, ms * tempo.scale)),
+          tempo: tempo.scale,
           dead: () => this.gone,
         },
         action,
@@ -226,25 +237,36 @@ export class PlayScreen {
     if (!show) return;
     this.ownedEl.append(S.hud.owned);
     for (const { id } of state.charms) {
-      const def = CHARMS.find((c) => c.id === id)!;
-      const tell = () => this.host.toast(S.sentence.charm(def.name, S.pick.whenAny, def.effect));
-      this.ownedEl.append(button('chip', def.name, tell));
+      const tell = () => {
+        const panel = charmPanel(this.state, { id, line: null }, () => panel.remove());
+        this.el.append(panel);
+      };
+      this.ownedEl.append(button('chip', charmName(id), tell));
     }
   }
 
-  private renderTools(bump = false): void {
+  private renderTools(): void {
     const { state, shown } = this;
     const free = !this.busy;
-    this.toolsEl.replaceChildren();
+    const before = this.gaugeDrawn;
+    this.gaugeDrawn = shown.gauge;
+    this.toolsEl.replaceChildren(this.previewEl);
     if (state.rules.gauge) {
       const ready = shown.gauge >= state.rules.gaugeMax;
-      const pips = h(state.rules.gaugeMax > 4 ? 'span.pips.many' : 'span.pips');
-      for (let i = 0; i < state.rules.gaugeMax; i++) pips.append(h(i < shown.gauge ? 'i.on' : 'i'));
+      const { gaugeMax } = state.rules;
+      const many = gaugeMax > 4;
+      const pips = h('span.pips');
+      for (let i = 0; i < gaugeMax; i++) pips.append(h(i >= shown.gauge ? 'i' : this.busy && i >= before ? 'i.on.new' : 'i.on'));
       const usable = ready && free && state.status === 'playing' && isGaugeReady(state);
       const el = button('tool.gauge', S.hud.gauge, () => this.setMode('gauge'), { disabled: !usable });
+      if (many) el.append(h('b.amount', null, `${shown.gauge}/${gaugeMax}`));
       el.append(pips);
+      el.classList.toggle('many', many);
       el.classList.toggle('ready', ready);
-      if (bump) el.classList.add('bump');
+      if (this.busy && shown.gauge > before) {
+        el.classList.add('bump');
+        if (shown.gauge - before > 1) el.append(h('span.gain', null, S.hud.more(shown.gauge - before)));
+      }
       this.toolsEl.append(el);
     }
     const next = free ? peekNextHand(state) : null;
@@ -254,7 +276,7 @@ export class PlayScreen {
       const defs = next.map((id) => state.defs.pieces[id]);
       const wide = defs.reduce((sum, def) => sum + pieceSize(def).cols, 0);
       const high = Math.max(...defs.map((def) => pieceSize(def).rows));
-      const room = (this.toolsEl.clientWidth || 340) - 268;
+      const room = (this.toolsEl.clientWidth || 340) - 262;
       const cell = Math.max(4, Math.min(9, Math.floor(28 / high), Math.floor(room / wide)));
       for (const def of defs) row.append(pieceEl(def, cell));
       this.toolsEl.append(box);
@@ -297,6 +319,23 @@ export class PlayScreen {
     );
   }
 
+  private showForecast(preview: Preview | null): void {
+    const el = this.previewEl;
+    el.replaceChildren();
+    el.hidden = !preview || preview.charms.length === 0;
+    if (!preview || el.hidden) return;
+    el.append(h('b', null, S.preview.fires));
+    const { charms } = this.state;
+    for (const { index, linked } of [...preview.charms].sort((a, b) => Number(a.linked) - Number(b.linked))) {
+      const { id } = charms[index];
+      el.append(h(`span.fires${linked ? '.linked' : ''}`, { 'aria-label': charmName(id) }, h('span.seal', null, CHARM_MARK[id])));
+    }
+    const { frozen, spirits, gauge } = preview;
+    if (frozen.length) el.append(h('span.ice', null, S.preview.freeze(frozen.length)));
+    if (spirits.length) el.append(h('span', null, S.preview.banish(spirits.length)));
+    if (gauge > 0) el.append(h('span.red', null, S.preview.gauge(gauge)));
+  }
+
   private banner(text: string): void {
     const el = h('div.banner', null, text);
     this.stageEl.append(el);
@@ -311,15 +350,24 @@ export class PlayScreen {
     this.mode = mode;
     this.promptEl.replaceChildren();
     this.el.classList.toggle('prompting', mode !== 'normal');
-    if (mode !== 'gauge') return;
-    this.board.chooseLine(this.state, filledLines(this.state), 'gauge', (line) => {
-      void this.dispatch({ type: 'useGauge', ...line });
-    });
+    if (mode !== 'gauge') {
+      this.layout();
+      return;
+    }
+    this.board.chooseLine(
+      this.state,
+      filledLines(this.state),
+      'gauge',
+      (line) => void this.dispatch({ type: 'useGauge', ...line }),
+      undefined,
+      (line) => clearEffects(this.state, { type: 'useGauge', ...line }, [line]),
+    );
     this.promptEl.append(
       h('b', null, S.line.gaugeTitle),
       h('p', null, S.line.gaugeHint),
       h('div.row', null, button('btn', S.line.cancel, () => this.setMode('normal'))),
     );
+    this.layout();
   }
 
   private chooseCharmLine(offer: number): void {
@@ -327,19 +375,29 @@ export class PlayScreen {
     let line: Line | null = null;
     this.mode = 'charm';
     this.overlayEl.replaceChildren();
+    this.el.classList.remove('sheeted');
     this.el.classList.add('prompting');
-    const hint = h('p', null, S.line.charmHint);
+    const links = linkLines(this.state);
+    const marks = [...new Set([...links.values()].flat().map((c) => CHARM_MARK[c.id]))].join('·');
+    const hint = h('p.hint', null, links.size > 0 ? S.combo.legend(marks) : S.line.charmHint);
     const attach = button(
       'btn.main',
       S.line.attach,
       () => line && void this.dispatch({ type: 'pickCharm', offer, line }),
       { disabled: true },
     );
-    this.board.chooseLine(this.state, openCharmLines(this.state), 'charm', (chosen) => {
-      line = chosen;
-      attach.disabled = false;
-      hint.textContent = `${S.line.chosen(chosen.axis, chosen.index + 1)} · ${def.effect}`;
-    });
+    this.board.chooseLine(
+      this.state,
+      openCharmLines(this.state),
+      'charm',
+      (chosen) => {
+        line = chosen;
+        attach.disabled = false;
+        hint.textContent = choiceText(this.state, def.id, chosen);
+        hint.classList.toggle('linked', links.has(lineKey(chosen)));
+      },
+      links,
+    );
     this.promptEl.replaceChildren(
       h('b', null, h('span.seal', null, CHARM_MARK[def.id]), S.line.charmTitle(def.name)),
       hint,
@@ -353,6 +411,7 @@ export class PlayScreen {
         attach,
       ),
     );
+    this.layout();
   }
 
   // ---- Overlays ----
@@ -360,6 +419,8 @@ export class PlayScreen {
   private renderOverlay(): void {
     const { state, host } = this;
     this.overlayEl.replaceChildren();
+    // These two take the place of the hand, so that the whole board stays in view.
+    this.el.classList.toggle('sheeted', state.status === 'picking' || state.status === 'failed');
     if (state.status === 'picking') {
       this.overlayEl.append(
         pickPanel(
@@ -377,6 +438,7 @@ export class PlayScreen {
     } else if (state.status === 'won') {
       this.overlayEl.append(winPanel(state, host.nextNight, host.restart, host.toList));
     }
+    this.layout();
   }
 
   private openMenu(): void {

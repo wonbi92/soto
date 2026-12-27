@@ -1,6 +1,8 @@
-import { DEFAULT_RULES, REROLL_COST, watchTarget, type CharmId, type GameState, type Rules } from '../core';
-import { CHARMS } from '../content';
+import { DEFAULT_RULES, REROLL_COST, resolveRules, watchTarget, type CharmId, type ComboId, type GameState, type Night, type OwnedCharm, type Rules } from '../core';
+import { CHARMS, COMBO_TEXT, NIGHTS } from '../content';
+import { activeCombos, cardNote, charmTimes, combosFor, linkedWith } from './combos';
 import { button, h, put } from './dom';
+import { pieceEl } from './pieces';
 import { watchName } from './playback';
 import { CHARM_MARK, RULE_LABEL, RULE_OPTION, S } from './strings';
 
@@ -24,6 +26,7 @@ export function pickPanel(
   const when = state.rules.charmMode === 'line' ? S.pick.whenLine : S.pick.whenAny;
   const cards = state.offers.map((id, i) => {
     const def = charmDef(id);
+    const note = cardNote(state, id);
     return h(
       'button.card',
       { type: 'button', 'data-offer': i, onclick: () => onPick(i) },
@@ -31,13 +34,16 @@ export function pickPanel(
       h('b', null, def.name),
       h('small', null, when),
       h('span', null, def.effect),
+      note && h('em', null, note),
     );
   });
+  const { count } = charmTimes(state.night);
+  const opening = state.watch === 0;
   return sheet(
     'pick',
     null,
-    h('p.lead', null, S.pick.passed(watchName(state.watch - 1)), ' · ', S.pick.next(watchName(state.watch), watchTarget(state))),
-    h('h2', null, S.pick.choose),
+    h('p.lead', null, opening ? S.pick.opening : S.pick.passed(watchName(state.watch - 1)), ' · ', S.pick.next(watchName(state.watch), watchTarget(state))),
+    h('h2', null, S.pick.choose, h('small', null, S.pick.nth(state.charms.length + 1, count))),
     h('div.cards', null, ...cards),
     h(
       'div.row',
@@ -59,11 +65,16 @@ export function failPanel(state: GameState, onContinue: () => void, onRetry: () 
     null,
     h('h2', null, S.fail.title[reason]),
     h('p', null, S.fail.body[reason]),
-    h('p.strong', null, S.fail.left(watchName(state.watch), left)),
-    all > left && h('p', null, S.fail.leftAll(all)),
-    h('div.gives', null, S.fail.gives[reason], state.rules.gauge && ` ${S.fail.givesGauge}`),
-    button('btn.main.continue', S.fail.continue, onContinue),
-    h('small', null, S.fail.continueNote),
+    reason === 'stuck' &&
+      h('div.rest', null, ...state.hand.map((id) => id && pieceEl(state.defs.pieces[id], 11))),
+    h('p.strong', null, S.fail.left(watchName(state.watch), left), all > left && h('small', null, S.fail.leftAll(all))),
+    h(
+      'button.btn.main.continue',
+      { type: 'button', onclick: onContinue },
+      S.fail.continue,
+      h('small', null, `${S.fail.gives[reason]}${state.rules.gauge ? ` ${S.fail.givesGauge}` : ''}`),
+      h('small', null, S.fail.continueNote),
+    ),
     h('div.row', null, button('btn', S.win.list, onList), button('btn.retry', S.fail.retry, onRetry)),
   );
 }
@@ -109,12 +120,41 @@ export function menuPanel(
   );
 }
 
-export function helpPanel(close: () => void): HTMLElement {
+/** The combination rules as a list, for the prep and help screens. */
+export function comboList(combos: ComboId[]): HTMLElement {
+  return h('ul.combos', null, ...combos.map((id) => h(`li.${id}`, null, h('i.knotmark'), h('span', null, COMBO_TEXT[id]))));
+}
+
+/** Everything about one owned charm: its effect, its links and the combinations it takes part in. */
+export function charmPanel(state: GameState, charm: OwnedCharm, close: () => void): HTMLElement {
+  const def = charmDef(charm.id);
+  const others = state.charms.filter((c) => c !== charm);
+  const linked = charm.line ? linkedWith({ ...state, charms: others }, charm.id, charm.line) : [];
+  const combos = combosFor(state, charm);
+  return sheet(
+    'charminfo',
+    close,
+    h('h2', null, h('span.seal', null, CHARM_MARK[charm.id]), def.name, charm.line && h('small', null, S.line.chosen(charm.line.axis, charm.line.index + 1))),
+    h('p', null, `${charm.line ? S.pick.whenLine : S.pick.whenAny}: ${def.effect}`),
+    linked.length > 0 && h('p.linkednow', null, S.combo.nowLinked([...new Set(linked.map((c) => charmDef(c.id).name))].join('·'))),
+    combos.length > 0 && comboList(combos),
+    button('btn', S.close, close),
+  );
+}
+
+export function helpPanel(close: () => void, game: { night: Night; rules: Rules } | null): HTMLElement {
+  const combos = game ? activeCombos(game.night, game.rules) : [];
   return sheet(
     'help',
     close,
     h('h2', null, S.help.title),
-    h('ul', null, ...S.help.items.map(([icon, text]) => h('li', null, h(`i.hi.${icon}`), h('span', null, text)))),
+    h(
+      'div.scroll',
+      null,
+      combos.length > 0 && h('h3', null, S.combo.inPlay),
+      combos.length > 0 && comboList(combos),
+      h('ul.how', null, ...S.help.items.map(([icon, text]) => h('li', null, h(`i.hi.${icon}`), h('span', null, text)))),
+    ),
     button('btn.main', S.help.ok, close),
   );
 }
@@ -122,7 +162,7 @@ export function helpPanel(close: () => void): HTMLElement {
 // ---- Experiment panel ----
 
 const NUMBERS: { key: keyof Rules; min: number; max: number; by: number }[] = [
-  { key: 'gaugeMax', min: 1, max: 9, by: 1 },
+  { key: 'gaugeMax', min: 1, max: 15, by: 1 },
   { key: 'rows', min: 6, max: 14, by: 1 },
   { key: 'cols', min: 5, max: 12, by: 1 },
   { key: 'speedBonus', min: -1, max: 5, by: 1 },
@@ -140,8 +180,8 @@ function ruleText(rules: Rules, key: keyof Rules): string {
 }
 
 export interface LabOptions {
-  /** The rules a night would have without any override. */
-  base: Rules;
+  /** The night the panel is opened from, or null on the list. */
+  night: Night | null;
   override: Partial<Rules>;
   /** Rules of the game in progress, if there is one. */
   running: Rules | null;
@@ -151,8 +191,14 @@ export interface LabOptions {
 }
 
 export function labPanel(options: LabOptions): HTMLElement {
-  const { base, running, onChange, onRestart, close } = options;
+  const { night, running, onChange, onRestart, close } = options;
   let override = { ...options.override };
+  const base = night ? resolveRules(night) : { ...DEFAULT_RULES };
+  /** Nights that set a rule themselves. */
+  const setBy = (key: keyof Rules) => (night ? [night] : NIGHTS).filter((n) => n.rules && key in n.rules);
+  /** On the list there is no one value for a rule that nights set differently. */
+  const varies = (key: keyof Rules) => !night && !(key in override) && setBy(key).length > 0;
+  if (!night) for (const n of NIGHTS) Object.assign(base, n.rules);
   const list = h('div.rules');
 
   const set = (change: Partial<Rules>) => {
@@ -170,7 +216,17 @@ export function labPanel(options: LabOptions): HTMLElement {
       override = rest;
       apply();
     });
-    return h(`div.rule${changed ? '.changed' : ''}`, { 'data-rule': key }, h('span', null, RULE_LABEL[key]), changed && revert, control);
+    const nights = setBy(key);
+    const note = night
+      ? nights.length > 0 && S.lab.thisNight(ruleText(base, key))
+      : nights.length > 0 && S.lab.nightSets(nights.map((n) => `${n.name} ${ruleText(resolveRules(n), key)}`).join(' · '));
+    return h(
+      `div.rule${changed ? '.changed' : ''}`,
+      { 'data-rule': key },
+      h('span', null, RULE_LABEL[key], note && h('small', null, note)),
+      changed && revert,
+      control,
+    );
   };
   const pick = <K extends 'charmMode' | 'spiritVsBlock'>(key: K, value: Rules[K]) => {
     const select = h('select', {
@@ -206,7 +262,7 @@ export function labPanel(options: LabOptions): HTMLElement {
             'div.stepper',
             null,
             button('icon', '−', to(value - by), { disabled: value <= min, 'aria-label': `${RULE_LABEL[key]} ${S.lab.less}` }),
-            h('b', null, ruleText(rules, key)),
+            h('b', null, varies(key) ? S.lab.varies : ruleText(rules, key)),
             button('icon', '+', to(value + by), { disabled: value >= max, 'aria-label': `${RULE_LABEL[key]} ${S.lab.more}` }),
           ),
         );

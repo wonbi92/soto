@@ -56,7 +56,6 @@ export const NIGHTS: Night[] = [
     spirits: [standing(1, 4)],
     pieces: COMMON,
     charms: ['love', 'wealth', 'health'],
-    combos: COMBOS,
     watches: [
       { target: 3, period: 8, spawns: [basic(0, 2), basic(4, 5)] },
       { target: 7, period: 8, spawns: [basic(0, 1), basic(2, 6), basic(5, 3)] },

@@ -1,11 +1,13 @@
 import {
   canPlace,
+  charmsSetOff,
   pieceCells,
   previewClear,
   step,
   type Action,
   type Cell,
   type GameState,
+  type Line,
 } from '../core';
 import type { BoardView, Preview } from './board';
 import { pieceEl, pieceSize } from './pieces';
@@ -28,21 +30,32 @@ interface Drag {
   key: string;
 }
 
-/** What a placement would do, worked out by the engine itself. */
+/** What clearing `lines` with an action does to spirits, charms and gauge, up to the spirits' own turn. */
+export function clearEffects(state: GameState, action: Action, lines: Line[]): Pick<Preview, 'spirits' | 'frozen' | 'charms' | 'gauge'> {
+  const effects = { spirits: [] as number[], frozen: [] as number[], charms: charmsSetOff(state, lines), gauge: 0 };
+  if (lines.length === 0) return effects;
+  // The engine plays the move on a copy, so charms' and combinations' effects are exact.
+  let cleared = false;
+  for (const e of step(state, action).events) {
+    if (e.type === 'spiritMoved' || e.type === 'blockBroken' || (e.type === 'linesCleared' && cleared)) break;
+    if (e.type === 'linesCleared') cleared = true;
+    if (e.type === 'spiritBanished' && e.reason !== 'shield') effects.spirits.push(e.id);
+    if (e.type === 'spiritFrozen') effects.frozen.push(e.id);
+    if (e.type === 'gaugeChanged' && cleared) effects.gauge += e.to - e.from;
+  }
+  // A spirit frozen first and banished after is simply gone.
+  effects.frozen = effects.frozen.filter((id) => !effects.spirits.includes(id));
+  return effects;
+}
+
+/** What a placement would do. */
 export function previewPlacement(state: GameState, slot: Slot, row: number, col: number): Preview {
   const valid = canPlace(state, slot, row, col);
   const cells = pieceCells(state, state.hand[slot]!, row, col).filter(
     (c) => c.row >= 0 && c.col >= 0 && c.row < state.rules.rows && c.col < state.rules.cols,
   );
-  const preview: Preview = { cells, valid, lines: previewClear(state, slot, row, col), spirits: [], charms: [] };
-  if (preview.lines.length === 0) return preview;
-  // Follow the events up to the spirits' turn: that part is what this placement itself does.
-  for (const e of step(state, { type: 'place', slot, row, col }).events) {
-    if (e.type === 'spiritMoved' || e.type === 'blockBroken' || (e.type === 'linesCleared' && e.source !== 'place')) break;
-    if (e.type === 'spiritBanished' && e.reason !== 'shield') preview.spirits.push(e.id);
-    if (e.type === 'charmFired') preview.charms.push(e.index);
-  }
-  return preview;
+  const lines = previewClear(state, slot, row, col);
+  return { cells, valid, lines, ...clearEffects(state, { type: 'place', slot, row, col }, lines) };
 }
 
 /** Lets the player drag pieces from the hand to the board. */
@@ -57,6 +70,8 @@ export class DragControl {
     private readonly getState: () => GameState,
     private readonly canStart: () => boolean,
     private readonly onPlace: (action: Action & { type: 'place' }) => void,
+    /** Told what the piece would do where it is held now, or null. */
+    private readonly onPreview: (preview: Preview | null) => void,
   ) {
     root.addEventListener('pointermove', (e) => this.move(e));
     root.addEventListener('pointerup', (e) => this.end(e, true));
@@ -133,7 +148,12 @@ export class DragControl {
     if (key === d.key) return;
     d.key = key;
     d.ghost.classList.toggle('bad', over && !best);
-    this.board.setPreview(spot && previewPlacement(state, d.slot, spot.row, spot.col));
+    this.show(spot && previewPlacement(state, d.slot, spot.row, spot.col));
+  }
+
+  private show(preview: Preview | null): void {
+    this.board.setPreview(preview);
+    this.onPreview(preview);
   }
 
   private end(e: PointerEvent, drop: boolean): void {
@@ -154,7 +174,7 @@ export class DragControl {
     const d = this.drag;
     if (!d) return;
     this.drag = null;
-    this.board.setPreview(null);
+    this.show(null);
     const from = d.source.getBoundingClientRect();
     const root = this.root.getBoundingClientRect();
     const w = d.ghost.offsetWidth;
@@ -171,7 +191,7 @@ export class DragControl {
     const d = this.drag!;
     this.drag = null;
     d.ghost.remove();
-    this.board.setPreview(null);
+    this.show(null);
   }
 
   /** Where the pointer must be for a touch drag to land at (row, col). For automated checks. */

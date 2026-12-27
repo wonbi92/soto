@@ -1,9 +1,10 @@
 import { watchTarget, type Action, type GameEvent, type GameState } from '../core';
+import { chainPath, lineKey } from './combos';
 import type { BoardView } from './board';
 import { S, WATCH_NAMES } from './strings';
 
 /** Beats in milliseconds. */
-const T = { land: 80, flash: 180, clear: 60, charm: 210, walk: 180, spawn: 90, push: 260, fail: 650, banner: 700 };
+const T = { land: 80, flash: 180, clear: 60, charm: 170, link: 140, doom: 190, walk: 180, spawn: 90, push: 260, fail: 650, banner: 700 };
 
 /** The numbers on show, which trail the real state while events play. */
 export interface Shown {
@@ -23,6 +24,8 @@ export interface Stage {
   banner(text: string): void;
   handShake(): void;
   sleep(ms: number): Promise<void>;
+  /** Factor on every duration. */
+  tempo: number;
   /** True once the screen is gone. */
   dead(): boolean;
 }
@@ -41,6 +44,8 @@ export async function playEvents(stage: Stage, action: Action, events: GameEvent
   const escaped = events.flatMap((e) => (e.type === 'failed' ? e.spirits : []));
   let walked = action.type !== 'place' || after.status === 'won';
   let i = 0;
+  /** The clear being played: which charms have stamped, and how many fire in it. */
+  let clear = { direct: [] as number[], stamped: new Set<number>(), firing: 0 };
 
   const number = (e: GameEvent) => {
     if (e.type === 'gaugeChanged') {
@@ -121,24 +126,61 @@ export async function playEvents(stage: Stage, action: Action, events: GameEvent
           banish(b);
           i++;
         }
+        const cleared = new Set(e.lines.map(lineKey));
+        let end = i;
+        while (events[end] && events[end].type !== 'linesCleared') end++;
+        clear = {
+          direct: after.charms.flatMap((c, n) => (!c.line || cleared.has(lineKey(c.line)) ? [n] : [])),
+          stamped: new Set(),
+          firing: events.slice(i, end).filter((x) => x.type === 'charmFired').length,
+        };
         await stage.sleep(T.clear);
         break;
       }
 
       case 'charmFired': {
-        const slip = board.slip(e.index);
-        if (slip) {
-          slip.classList.add('fire');
-          setTimeout(() => slip.classList.remove('fire'), 500);
-        } else stage.fireOwned(e.index);
+        // A linked charm: the one that set it off stamps, a spark runs along the link, then this one stamps.
+        const { stamped } = clear;
+        if (e.linked && !stamped.has(e.index)) {
+          const path = chainPath(after.charms, [...stamped, ...clear.direct], e.index) ?? [];
+          for (let n = 0; n < path.length - 1; n++) {
+            if (!stamped.has(path[n])) {
+              stamped.add(path[n]);
+              board.stamp(path[n]);
+              await stage.sleep(T.charm * 0.6);
+            }
+            board.travel(path[n], path[n + 1], T.link * stage.tempo);
+            await stage.sleep(T.link);
+          }
+          board.floatAtLine(S.float.linked, e.line, 'jade');
+        }
+        stamped.add(e.index);
+        if (e.line) board.stamp(e.index);
+        else stage.fireOwned(e.index);
+        // A ward that sweeps with the others: show whom it is about to take before they go.
+        const swept: number[] = [];
+        for (let n = i; ; n++) {
+          const x = events[n];
+          if (x?.type !== 'spiritBanished' || x.reason !== 'charm') break;
+          swept.push(x.id);
+        }
+        if (e.charm === 'ward' && swept.length > 0) {
+          board.doom(swept);
+          if (clear.firing > 1) board.floatAtLine(S.float.sweep(swept.length), null, 'big');
+          await stage.sleep(T.doom);
+        }
         // The charm's own effects show together with its stamp.
         for (; i < events.length; i++) {
           const x = events[i];
           if (x.type === 'spiritFrozen') board.freeze(x.id, x.turns);
           else if (x.type === 'coinsChanged') {
             number(x);
-            const at = e.line?.axis === 'row' ? [e.line.index, 1] : [0, e.line?.index ?? 1];
-            board.float(S.float.coins(x.to - x.from), at[0], at[1]);
+            board.floatAtLine(S.float.coins(x.to - x.from), e.line);
+          } else if (x.type === 'gaugeChanged') {
+            // The combination's own beat: coins first, then the gauge jumps.
+            await stage.sleep(T.charm * 0.6);
+            number(x);
+            board.floatAtLine(S.float.gauge3(x.to - x.from), e.line, 'red');
           } else if (x.type === 'shieldChanged' && x.to > x.from) {
             number(x);
             board.float(S.float.shieldUp, after.rules.rows - 1, after.rules.cols / 2 - 0.5, 'jade');
@@ -196,7 +238,7 @@ export async function playEvents(stage: Stage, action: Action, events: GameEvent
         break;
 
       case 'charmPicked':
-        if (e.line) board.addSlip(after.charms, e.index);
+        if (e.line) board.addSlip(after, e.index);
         await stage.sleep(e.line ? 300 : 80);
         break;
 
@@ -210,6 +252,9 @@ export async function playEvents(stage: Stage, action: Action, events: GameEvent
         break;
 
       case 'continued':
+        board.unescape();
+        break;
+
       case 'handRefilled':
       case 'peekChanged':
       case 'charmsOffered':
