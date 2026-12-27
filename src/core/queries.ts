@@ -1,6 +1,6 @@
 import { randomInt } from './rng';
 import { REROLL_COST } from './rules';
-import type { ActionType, Cell, GameState, Line, SpawnEntry, Spirit } from './types';
+import type { ActionType, Cell, ComboId, GameState, Line, SpawnEntry, Spirit } from './types';
 
 /** Number of piece slots in a hand. */
 export const HAND_SIZE = 3;
@@ -92,6 +92,40 @@ export function linesClearedBy(state: GameState, cells: Cell[]): Line[] {
 export function previewClear(state: GameState, slot: number, row: number, col: number): Line[] {
   if (!canPlace(state, slot, row, col)) return [];
   return linesClearedBy(state, pieceCells(state, state.hand[slot]!, row, col));
+}
+
+/** Whether a combination rule is in force tonight. */
+export function hasCombo(state: GameState, id: ComboId): boolean {
+  return state.night.combos?.includes(id) ?? false;
+}
+
+/**
+ * Which owned charms go off when `lines` clear as one event, as indexes into `state.charms` in the order they fire.
+ * `linked` ones are set off by a neighbour rather than by their own line.
+ */
+export function charmsSetOff(state: GameState, lines: Line[]): { index: number; linked: boolean }[] {
+  if (lines.length === 0) return [];
+  const direct = state.charms.map(({ line }) => !line || lines.some((cleared) => sameLine(cleared, line)));
+  const reached = [...direct];
+  if (hasCombo(state, 'link')) {
+    // Spread along neighbouring lines until nothing new is reached.
+    for (let grown = true; grown; ) {
+      grown = false;
+      state.charms.forEach(({ line }, i) => {
+        if (reached[i] || !line) return;
+        reached[i] = state.charms.some(
+          (other, j) => reached[j] && other.line?.axis === line.axis && Math.abs(other.line.index - line.index) === 1,
+        );
+        grown ||= reached[i];
+      });
+    }
+  }
+  const fired = state.charms.map((charm, index) => ({ index, charm, linked: !direct[index] })).filter((c) => reached[c.index]);
+  const sweep = hasCombo(state, 'wardSweep');
+  if (sweep) fired.sort((a, b) => Number(a.charm.id === 'ward') - Number(b.charm.id === 'ward'));
+  return fired
+    .filter(({ charm }) => charm.id !== 'ward' || lines.length >= 2 || (sweep && fired.length > 1))
+    .map(({ index, linked }) => ({ index, linked }));
 }
 
 /** Lines a new charm can be attached to in `line` mode. */

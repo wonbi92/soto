@@ -2,8 +2,10 @@ import {
   HAND_SIZE,
   allLines,
   canPlace,
+  charmsSetOff,
   drawHand,
   fullLines,
+  hasCombo,
   isEmpty,
   isGaugeReady,
   isLineOnBoard,
@@ -41,6 +43,7 @@ import type {
 const OFFER_COUNT = 3;
 const FREEZE_TURNS = 2;
 const WEALTH_COINS = 2;
+const WEALTH_GAUGE = 3;
 const PUSH_ROWS = 3;
 const CONTINUE_LINES = 2;
 
@@ -48,6 +51,8 @@ const CONTINUE_LINES = 2;
 interface Draft {
   s: GameState;
   events: GameEvent[];
+  /** Set when a study charm fires, so that a refill in the same step keeps the preview on. */
+  studyFired?: boolean;
 }
 
 /**
@@ -64,6 +69,12 @@ export function createGame(night: Night, rulesOverride: Partial<Rules> | undefin
   for (const [row, col] of night.blocks) {
     if (row < rules.rows && col < rules.cols) blocks[row][col] = START_BLOCK;
   }
+  const speed = (kind: string) => content.spirits.find((def) => def.id === kind)!.period;
+  const spirits = (night.spirits ?? [])
+    .filter(({ row, col }) => row < rules.rows && col < rules.cols)
+    .map(({ row, col, kind }, i): Spirit => {
+      return { id: i + 1, kind, row, col, timer: Math.max(1, speed(kind) + rules.speedBonus), frozen: 0 };
+    });
   const byId = <T extends { id: string }>(list: T[]): Record<string, T> =>
     Object.fromEntries(list.map((def) => [def.id, def]));
 
@@ -79,8 +90,8 @@ export function createGame(night: Night, rulesOverride: Partial<Rules> | undefin
     banished: 0,
     banishedTotal: 0,
     blocks,
-    spirits: [],
-    nextSpiritId: 1,
+    spirits,
+    nextSpiritId: spirits.length + 1,
     delayedSpawns: [],
     hand: Array(HAND_SIZE).fill(null),
     pieceDraws: 0,
@@ -97,6 +108,10 @@ export function createGame(night: Night, rulesOverride: Partial<Rules> | undefin
   };
   // The JSON round trip detaches the state from the caller's night and content objects.
   const d: Draft = { s: JSON.parse(JSON.stringify(state)) as GameState, events: [] };
+  if (d.s.night.openingPick) {
+    d.s.status = 'picking';
+    offerCharms(d, false);
+  }
   settle(d);
   return d.s;
 }
@@ -168,7 +183,11 @@ function place(d: Draft, before: GameState, slot: number, row: number, col: numb
   const escaped = moveSpirits(d);
   if (s.rules.trap) clearLines(d, fullLines(s), 'trap');
   // Once the target is met the watch's remaining spawns are dropped.
-  if (!targetMet(s)) spawnSpirits(d);
+  if (!targetMet(s)) {
+    spawnSpirits(d);
+    // A spirit that appears can fill the last gap of a line too.
+    if (s.rules.trap) clearLines(d, fullLines(s), 'trap');
+  }
   s.watchTurn++;
 
   if (escaped.length > 0) fail(d, 'gate', escaped);
@@ -261,15 +280,17 @@ function clearLines(d: Draft, lines: Line[], source: ClearSource): void {
   for (const c of cells) s.blocks[c.row][c.col] = null;
   for (const spirit of s.spirits.filter((sp) => lines.some((line) => lineHas(line, sp)))) banish(d, spirit, 'line');
 
-  s.charms.forEach((charm, index) => {
-    if (charm.id === 'ward' && lines.length < 2) return;
-    if (charm.line && !lines.some((line) => sameLine(line, charm.line!))) return;
-    events.push({ type: 'charmFired', index, charm: charm.id, line: charm.line });
-    applyCharm(d, charm.id, charm.line ? [charm.line] : lines);
-  });
+  const fired = charmsSetOff(s, lines);
+  const together = fired.length > 1;
+  for (const { index, linked } of fired) {
+    const charm = s.charms[index];
+    events.push({ type: 'charmFired', index, charm: charm.id, line: charm.line, ...(linked && { linked }) });
+    applyCharm(d, charm.id, charm.line ? [charm.line] : lines, together);
+  }
 }
 
-function applyCharm(d: Draft, charm: CharmId, lines: Line[]): void {
+/** `lines` are the ones the charm works from. `together`: other charms fire in the same clear. */
+function applyCharm(d: Draft, charm: CharmId, lines: Line[], together: boolean): void {
   const { s, events } = d;
   const near = (distance: number) => (sp: Spirit) =>
     lines.some((line) => Math.abs(sp[line.axis] - line.index) === distance);
@@ -282,8 +303,12 @@ function applyCharm(d: Draft, charm: CharmId, lines: Line[]): void {
       break;
     case 'wealth':
       setCoins(d, s.coins + WEALTH_COINS);
+      if (together && s.rules.gauge && hasCombo(s, 'wealthGauge')) {
+        setGauge(d, Math.min(s.rules.gaugeMax, s.gauge + WEALTH_GAUGE));
+      }
       break;
     case 'study':
+      d.studyFired = true;
       setPeek(d, true);
       break;
     case 'health':
@@ -292,6 +317,7 @@ function applyCharm(d: Draft, charm: CharmId, lines: Line[]): void {
     case 'ward':
       // Spirits on the lines themselves are already gone, so "touching" means the lines next to them.
       for (const spirit of s.spirits.filter(near(1))) banish(d, spirit, 'charm');
+      if (together && hasCombo(s, 'wardSweep')) for (const spirit of s.spirits.filter((sp) => sp.frozen > 0)) banish(d, spirit, 'charm');
       break;
   }
 }
@@ -388,8 +414,13 @@ function offerCharms(d: Draft, isReroll: boolean): void {
   const { s, events } = d;
   const pool = [...new Set(s.night.charms)] as CharmId[];
   const count = Math.min(OFFER_COUNT, pool.length);
+  // A reroll takes charms that were not on offer first, and repeats some only when those run out.
+  const shown = isReroll ? s.offers : [];
+  pool.sort((a, b) => Number(shown.includes(a)) - Number(shown.includes(b)));
+  const fresh = pool.filter((id) => !shown.includes(id)).length;
   for (let i = 0; i < count; i++) {
-    const j = i + randomInt(s.night.seed, 'charm', s.charmDraws++, pool.length - i);
+    const end = i < fresh ? fresh : pool.length;
+    const j = i + randomInt(s.night.seed, 'charm', s.charmDraws++, end - i);
     [pool[i], pool[j]] = [pool[j], pool[i]];
   }
   s.offers = pool.slice(0, count);
@@ -402,10 +433,11 @@ function refillHand(d: Draft): void {
   s.pieceDraws += HAND_SIZE;
   s.hand = hand;
   events.push({ type: 'handRefilled', hand: [...hand] });
-  setPeek(d, false);
+  // The hand just revealed has arrived, unless the preview was earned in this very step: then it is for the next one.
+  if (!d.studyFired) setPeek(d, false);
 }
 
-/** Moves spirits near the gate up, farthest from the gate first. Blocks and other spirits stop them. */
+/** Moves spirits near the gate up, farthest from the gate first. Blocks in the way are removed (no gauge gain); spirits stop them. */
 function pushSpiritsUp(d: Draft): void {
   const { s } = d;
   const near = s.spirits
@@ -413,7 +445,10 @@ function pushSpiritsUp(d: Draft): void {
     .sort((a, b) => a.row - b.row || a.col - b.col);
   for (const spirit of near) {
     let row = spirit.row;
-    while (spirit.row - row < PUSH_ROWS && isEmpty(s, row - 1, spirit.col)) row--;
+    while (spirit.row - row < PUSH_ROWS && row > 0 && !spiritAt(s, row - 1, spirit.col)) {
+      row--;
+      if (s.blocks[row][spirit.col] !== null) removeBlock(d, row, spirit.col, spirit.id);
+    }
     if (row !== spirit.row) moveTo(d, spirit, row, spirit.col, 'push');
   }
 }
@@ -445,10 +480,15 @@ function moveTo(d: Draft, spirit: Spirit, row: number, col: number, how: 'down' 
   d.events.push({ type: 'spiritMoved', id: spirit.id, from, to: { row, col }, how });
 }
 
+function removeBlock(d: Draft, row: number, col: number, by: number): void {
+  d.s.blocks[row][col] = null;
+  d.events.push({ type: 'blockBroken', row, col, by });
+}
+
+/** A spirit breaks a block on its way down, which fills the gauge. */
 function breakBlock(d: Draft, row: number, col: number, by: number): void {
-  const { s, events } = d;
-  s.blocks[row][col] = null;
-  events.push({ type: 'blockBroken', row, col, by });
+  const { s } = d;
+  removeBlock(d, row, col, by);
   if (s.rules.gauge) setGauge(d, Math.min(s.rules.gaugeMax, s.gauge + 1));
 }
 

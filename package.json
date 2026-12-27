@@ -10,7 +10,8 @@
     "dev": "vite",
     "build": "vite build",
     "test": "vitest run",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "smoke": "vite build && tsx scripts/smoke.ts"
   },
   "devDependencies": {
     "@types/node": "^26.6.12",

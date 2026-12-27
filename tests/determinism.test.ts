@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { CONTENT, NIGHTS, PIECES } from '../src/content';
+import { CONTENT, SAMPLE_NIGHTS, PIECES } from '../src/content';
 import { createGame, legalActionTypes, openCharmLines, replay, step, validPlacements } from '../src/core';
 import type { Action, GameState, Night, Rules } from '../src/core';
 import { randomInt } from '../src/core/rng';
@@ -60,7 +60,7 @@ describe('determinism', () => {
   it('replaying the actions gives the same state, and states survive JSON', () => {
     let longest = 0;
     const used = new Set<string>();
-    for (const night of NIGHTS) {
+    for (const night of SAMPLE_NIGHTS) {
       for (const rules of VARIANTS) {
         for (let bot = 1; bot <= 8; bot++) {
           const { state, actions } = playRandomly(night, rules, bot, 150);
@@ -76,25 +76,25 @@ describe('determinism', () => {
   });
 
   it('continues identically from a saved state', () => {
-    const { actions } = playRandomly(NIGHTS[1], {}, 3, 60);
-    const half = replay(NIGHTS[1], {}, actions.slice(0, 30), CONTENT);
+    const { actions } = playRandomly(SAMPLE_NIGHTS[1], {}, 3, 60);
+    const half = replay(SAMPLE_NIGHTS[1], {}, actions.slice(0, 30), CONTENT);
     const loaded = JSON.parse(JSON.stringify(half)) as GameState;
     const end = actions.slice(30).reduce((s, a) => step(s, a).state, loaded);
-    expect(end).toEqual(replay(NIGHTS[1], {}, actions, CONTENT));
+    expect(end).toEqual(replay(SAMPLE_NIGHTS[1], {}, actions, CONTENT));
   });
 
   it('does not depend on later changes to the caller’s night', () => {
-    const night = structuredClone(NIGHTS[0]);
+    const night = structuredClone(SAMPLE_NIGHTS[0]);
     const s = createGame(night, {}, CONTENT);
     night.watches[0].target = 50;
     night.pieces.length = 0;
-    expect(s).toEqual(createGame(NIGHTS[0], {}, CONTENT));
+    expect(s).toEqual(createGame(SAMPLE_NIGHTS[0], {}, CONTENT));
   });
 });
 
 describe('piece order', () => {
   it('is the same however the game is played', () => {
-    const night = NIGHTS[1];
+    const night = SAMPLE_NIGHTS[1];
     const runs = [1, 2, 3, 4, 5, 6].map((bot) => playRandomly(night, { freeUndos: 9 }, bot, 200).hands);
     const longest = runs.reduce((a, b) => (b.length > a.length ? b : a));
     expect(longest.length).toBeGreaterThan(30);
@@ -102,7 +102,7 @@ describe('piece order', () => {
   });
 
   it('is unchanged by undo, gauge, reroll and continue individually', () => {
-    const night: Night = { ...NIGHTS[1], watches: [quietWatch(), quietWatch()] };
+    const night: Night = { ...SAMPLE_NIGHTS[1], watches: [quietWatch(), quietWatch()] };
     const base = createGame(night, {}, CONTENT);
     base.hand = [null, null, 'dot'];
     const place: Action = { type: 'place', slot: 2, row: 0, col: 0 };

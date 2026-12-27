@@ -1,4 +1,4 @@
-import type { CharmId, Content, Night, Rules } from './types';
+import type { CharmId, ComboId, Content, Night, Rules } from './types';
 
 /** Coins needed to redraw the charm offers. */
 export const REROLL_COST = 3;
@@ -8,6 +8,9 @@ export const MIN_BOARD_SIDE = 5;
 export const START_BLOCK = 'start';
 /** Every charm id the engine knows. */
 export const CHARM_IDS: readonly CharmId[] = ['love', 'wealth', 'study', 'health', 'ward'];
+
+/** Every combination rule the engine knows. */
+export const COMBO_IDS: readonly ComboId[] = ['link', 'wardSweep', 'wealthGauge'];
 
 /** Rules used when neither the night nor the caller overrides them. */
 export const DEFAULT_RULES: Readonly<Rules> = {
@@ -57,8 +60,20 @@ export function validateNight(night: Night, content: Content): string[] {
   for (const id of night.charms) {
     if (!(CHARM_IDS as readonly string[]).includes(id)) errors.push(`unknown charm: ${id}`);
   }
+  for (const id of night.combos ?? []) {
+    if (!COMBO_IDS.includes(id)) errors.push(`unknown combo: ${id}`);
+  }
+  if (night.openingPick && night.charms.length === 0) errors.push('an opening pick needs charms');
   for (const [row, col] of night.blocks) {
     if (!inRange(row, rows) || !inRange(col, cols)) errors.push(`block outside the board: ${row},${col}`);
+  }
+  const taken = new Set(night.blocks.map(([row, col]) => `${row},${col}`));
+  for (const { row, col, kind } of night.spirits ?? []) {
+    const cell = `${row},${col}`;
+    if (!inRange(row, rows) || !inRange(col, cols)) errors.push(`spirit outside the board: ${cell}`);
+    if (taken.has(cell)) errors.push(`spirit on a taken cell: ${cell}`);
+    taken.add(cell);
+    if (!content.spirits.some((s) => s.id === kind)) errors.push(`unknown spirit: ${kind}`);
   }
   if (night.watches.length < 1 || night.watches.length > 3) errors.push('a night needs 1 to 3 watches');
   night.watches.forEach((watch, i) => {

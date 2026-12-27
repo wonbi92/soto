@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { CONTENT, NIGHTS } from '../src/content';
+import { CONTENT, SAMPLE_NIGHTS } from '../src/content';
 import { REROLL_COST, createGame, legalActionTypes, openCharmLines, step, validateNight, watchTarget } from '../src/core';
 import type { GameState, Night, Rules } from '../src/core';
 import { act, board, dot, draw, ofType, quietWatch, testNight } from './helpers';
@@ -88,7 +88,7 @@ describe('watches and picking', () => {
   });
 
   it('scales targets', () => {
-    const target = (targetScale: number) => watchTarget(createGame(NIGHTS[1], { targetScale }, CONTENT));
+    const target = (targetScale: number) => watchTarget(createGame(SAMPLE_NIGHTS[1], { targetScale }, CONTENT));
     expect([0, 0.5, 1, 2].map(target)).toEqual([1, 2, 3, 6]);
   });
 });
@@ -156,13 +156,13 @@ describe('stuck', () => {
 });
 
 describe('continue', () => {
-  it('after a gate failure pushes spirits up three rows, stopping at obstacles, and fills the gauge', () => {
+  it('after a gate failure pushes spirits up three rows, stopping at other spirits, and fills the gauge', () => {
     const grid = ['.....', '.....', '..#..', 'b....', '..b..', '.b...', 'fbb.f'];
     // Column 0: row 3 is outside the bottom three rows, so it stays and blocks the row-6 spirit.
     const failed = act(board(grid), dot(0, 4)).state;
     expect(failed.failReason).toBe('gate');
     const { state, events } = act(failed, { type: 'continue' });
-    expect(draw(state)).toEqual(['....#', '.....', '.b#..', 'bbb.f', 'f.b..', '.....', '.....']);
+    expect(draw(state)).toEqual(['....#', '..b..', '.b...', 'bbb.f', 'f....', '.....', '.....']);
     expect(state).toMatchObject({ status: 'playing', failReason: null, gauge: 3, continues: 1, undo: null });
     expect(state.hand).toEqual(failed.hand);
     expect(ofType(events, 'linesCleared')).toEqual([]);
@@ -248,7 +248,7 @@ describe('createGame', () => {
   });
 
   it('accepts the sample nights and rejects broken data', () => {
-    for (const night of NIGHTS) expect(validateNight(night, CONTENT)).toEqual([]);
+    for (const night of SAMPLE_NIGHTS) expect(validateNight(night, CONTENT)).toEqual([]);
     const bad = testNight({ pieces: ['nope'], charms: ['nope'], watches: [{ target: 0, period: 2, spawns: [{ at: 2, col: 9, kind: 'nope' }] }] });
     expect(validateNight(bad, CONTENT)).toHaveLength(6);
     expect(() => createGame(bad, {}, CONTENT)).toThrow(/nope/);

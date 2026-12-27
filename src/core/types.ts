@@ -72,12 +72,27 @@ export interface SpawnEntry {
   kind: string;
 }
 
+/** A spirit that is on the board when a night starts. */
+export interface StartSpirit extends Cell {
+  kind: string;
+}
+
 /** One stage of a night. Its spawn table repeats until `target` spirits are banished. */
 export interface Watch {
   target: number;
   period: number;
   spawns: SpawnEntry[];
 }
+
+/**
+ * Rules that make charms work together. A night lists the ones it uses.
+ * - `link`: when a charm fires, charms on neighbouring parallel lines fire with it, and so on along the group.
+ *   (In `equipped` mode every charm fires together anyway.)
+ * - `wardSweep`: a ward that fires together with another charm needs no second line, and banishes every frozen spirit
+ *   on the board besides the touching ones. Wards then fire last.
+ * - `wealthGauge`: a wealth charm that fires together with another charm fills the gauge by 3.
+ */
+export type ComboId = 'link' | 'wardSweep' | 'wealthGauge';
 
 /** A level. */
 export interface Night {
@@ -87,10 +102,16 @@ export interface Night {
   rules?: Partial<Rules>;
   /** Blocks on the board from the start. */
   blocks: [row: number, col: number][];
+  /** Spirits on the board from the start, each with a full timer. They must stand on empty cells. */
+  spirits?: StartSpirit[];
   /** Piece ids that can be drawn. Listing an id twice doubles its odds. */
   pieces: string[];
   /** Charm ids that can be offered. */
   charms: string[];
+  /** Combination rules in force. None when missing. */
+  combos?: ComboId[];
+  /** When true the night opens with a charm pick: `createGame` returns a `picking` state with offers. */
+  openingPick?: boolean;
   /** One to three watches. */
   watches: Watch[];
 }
@@ -210,7 +231,8 @@ export type GameEvent =
   | { type: 'linesCleared'; source: ClearSource; lines: Line[]; cells: Cell[] }
   | { type: 'spiritBanished'; id: number; kind: string; row: number; col: number; reason: 'line' | 'charm' | 'shield' }
   /** `index` is the position in `state.charms`. */
-  | { type: 'charmFired'; index: number; charm: CharmId; line: Line | null }
+  /** `linked`: its own line did not clear; a neighbouring charm set it off. */
+  | { type: 'charmFired'; index: number; charm: CharmId; line: Line | null; linked?: true }
   /** `push` is the shove upwards after continuing. */
   | { type: 'spiritMoved'; id: number; from: Cell; to: Cell; how: 'down' | 'sidestep' | 'push' }
   | { type: 'spiritFrozen'; id: number; turns: number }

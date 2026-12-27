@@ -6,12 +6,14 @@
  */
 export * from './types';
 export { createGame, replay, step } from './engine';
-export { CHARM_IDS, DEFAULT_RULES, MIN_BOARD_SIDE, REROLL_COST, START_BLOCK, resolveRules, validateNight } from './rules';
+export { CHARM_IDS, COMBO_IDS, DEFAULT_RULES, MIN_BOARD_SIDE, REROLL_COST, START_BLOCK, resolveRules, validateNight } from './rules';
 export {
   HAND_SIZE,
   canPlace,
+  charmsSetOff,
   isEmpty,
   isGaugeReady,
+  hasCombo,
   legalActionTypes,
   lineCells,
   openCharmLines,
