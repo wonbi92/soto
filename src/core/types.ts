@@ -2,12 +2,14 @@
 export const KINDS = ['love', 'wealth', 'study', 'health', 'ward'] as const;
 export type KindId = (typeof KINDS)[number];
 export type Kind = 0 | 1 | 2 | 3 | 4;
+export const HEALTH: Kind = 3;
 
-export const COLS = 6;
-export const ROWS = 6;
-export const CELLS = COLS * ROWS;
-export const MIN_PATH = 3;
-export const MAX_CHARMS = 5;
+/** `hand`: the player chooses which orbs go out. `watch`: they go out in a known order while the player looks on. */
+export type Mode = 'hand' | 'watch';
+
+/** The charm box is a square of this many cells a side. */
+export const SIDE = 3;
+export const CELLS = SIDE * SIDE;
 export const ORB_POINTS = 10;
 
 export interface CharmState {
@@ -17,19 +19,21 @@ export interface CharmState {
   /** What it has grown by firing; 0 for charms that do not grow. */
   value: number;
 }
+/** Nine cells in reading order. Charms fire in this order. */
+export type Box = (CharmState | null)[];
 
-/** Which number a charm changes. `again` fires another charm once more, `bridge` lets health orbs link with every luck. */
+/** Which number a charm changes. `again` fires another charm once more, `bridge` lets health orbs go out with every luck. */
 export type Op = 'points' | 'mult' | 'times' | 'coins' | 'again' | 'bridge';
 
 /** The one thing a charm waits for. All of these can be seen on the screen. */
 export type Trigger =
-  /** Per linked orb of a luck. */
+  /** Per orb of a luck that goes out. */
   | { on: 'orbs'; kind: Kind }
-  /** Linking a luck at all. */
+  /** Orbs of a luck going out at all. */
   | { on: 'luck'; kind: Kind }
-  /** Per linked orb of any luck. */
+  /** Per orb of any luck. */
   | { on: 'every' }
-  | { on: 'length'; min: number }
+  | { on: 'count'; min: number }
   /** The same luck as the move before. */
   | { on: 'same' }
   /** Per coin held. */
@@ -39,30 +43,39 @@ export type Trigger =
   | { on: 'last' }
   /** Per step the spirit has taken. */
   | { on: 'steps' }
-  /** Per charm to the left. */
-  | { on: 'left' }
-  /** The next charm to the right. */
+  /** Per health orb that goes out with another luck. */
+  | { on: 'bridge' }
+  /** The charm in the cell to the right. */
   | { on: 'right' }
-  /** The leftmost charm. */
-  | { on: 'first' }
-  /** Per health orb that links other lucks. */
-  | { on: 'bridge' };
+  /** The charm in the cell below. */
+  | { on: 'below' }
+  /** The charm in the cell above has fired in this move. */
+  | { on: 'above' }
+  /** Per charm in the four cells around. */
+  | { on: 'touch' }
+  /** Per empty cell among the four around. */
+  | { on: 'gaps' }
+  /** All three cells of its line hold a charm. */
+  | { on: 'line' };
 
-/** Why a charm does not fire for a path. */
+/** Why a charm does not fire. */
 export type Miss =
   | { why: 'luck'; kind: Kind }
-  | { why: 'length'; need: number; have: number }
+  | { why: 'count'; need: number; have: number }
   | { why: 'coins'; need: number; have: number }
   | { why: 'same'; prev: Kind | null }
   | { why: 'last' }
   | { why: 'steps' }
-  | { why: 'left' }
+  | { why: 'bridge' }
+  /** Nothing in the cell it points at. */
   | { why: 'right' }
-  /** The charm it would repeat does not fire either. */
+  | { why: 'below' }
+  | { why: 'above' }
+  /** The charm it points at does not fire either. */
   | { why: 'quiet' }
-  /** It is the leftmost charm itself. */
-  | { why: 'self' }
-  | { why: 'bridge' };
+  | { why: 'touch' }
+  | { why: 'gaps' }
+  | { why: 'line'; have: number };
 
 /** One trigger, one effect. */
 export interface CharmDef {
@@ -78,14 +91,23 @@ export interface CharmDef {
   grow?: number;
   /** One short line for the number that applies now. */
   text: (amount: number) => string;
-  /** Can be offered before the first spirit, if the board has a move that fires it. */
+  /** Can be offered before the first spirit, if one of the first moves fires it. */
   opener?: boolean;
+  /** Only makes sense in this mode. */
+  mode?: Mode;
 }
 
 export interface SpiritDef {
   name: string;
-  luck: number;
+  luck: Record<Mode, number>;
   steps: number;
+}
+
+/** What goes out in one move. `health` counts the health orbs among `count`. */
+export interface Group {
+  kind: Kind;
+  count: number;
+  health: number;
 }
 
 export interface Fire {
@@ -106,19 +128,16 @@ export interface Fire {
   coins: number;
 }
 
-export interface Breakdown {
-  kind: Kind;
-  count: number;
-  health: number;
+export interface Breakdown extends Group {
   basePoints: number;
   fires: Fire[];
-  /** For each slot that stays quiet, why. */
+  /** For each cell whose charm stays quiet, why. */
   misses: (Miss | null)[];
   points: number;
   mult: number;
   total: number;
   coins: number;
-  /** Grown values of all charms after the move. */
+  /** Grown values per cell after the move. */
   values: number[];
 }
 
@@ -142,19 +161,23 @@ export interface Stall {
 
 export interface GameState {
   seed: number;
+  mode: Mode;
   status: Status;
-  /** Row by row from the top-left. */
-  board: Kind[];
+  /** Orbs held, oldest first. Empty in `watch`. */
+  hand: Kind[];
+  /** The next orbs to come in, in order. Empty in `watch`. */
+  queue: Kind[];
+  /** What goes out at each step of the spirit on the path. Empty in `hand`. */
+  plan: Group[];
   /** Stream positions. */
   drawn: number;
-  shuffled: number;
   offered: number;
   /** The spirit on the path, or the one that comes after the stall. */
   spirit: number;
   /** What is left of the spirit's 액. */
   left: number;
   steps: number;
-  charms: CharmState[];
+  box: Box;
   coins: number;
   prevKind: Kind | null;
   moves: number;
@@ -163,29 +186,31 @@ export interface GameState {
 }
 
 export type Action =
-  | { type: 'move'; path: number[] }
-  /** Takes the charm out of slot `from` and puts it in at slot `to`. */
-  | { type: 'order'; from: number; to: number }
-  /** Takes a charm from the stall. `replace` is the slot to give up, required for a new charm when the row is full. */
-  | { type: 'take'; index: number; replace?: number }
+  /** `hand`: sends out every orb of one luck. */
+  | { type: 'play'; kind: Kind }
+  /** `watch`: the next group goes out. After the first one the box is fixed until the spirit is gone. */
+  | { type: 'next' }
+  /** Moves the charm in cell `from` to cell `to`; a charm there changes places with it. */
+  | { type: 'swap'; from: number; to: number }
+  /** Takes a charm from the stall. `slot` is an empty cell to put it in, or in a full box the charm to send away. */
+  | { type: 'take'; index: number; slot?: number }
   | { type: 'reroll' }
   | { type: 'leave' };
 
 export type GameEvent =
-  | { type: 'scored'; path: number[]; breakdown: Breakdown }
+  | { type: 'scored'; breakdown: Breakdown }
   | { type: 'hit'; from: number; to: number }
   | { type: 'stepped'; steps: number }
   | { type: 'banished'; spirit: number; coins: number; stepsLeft: number }
-  /** For each cell, how many rows its orb fell. */
-  | { type: 'refilled'; falls: number[] }
-  | { type: 'shuffled' }
+  /** The orbs that came into the hand. */
+  | { type: 'refilled'; orbs: Kind[] }
   | { type: 'offered'; offer: string[] }
   | { type: 'took'; id: string; slot: number; upgraded: boolean; cost: number; sentAway: string | null }
   | { type: 'left'; coins: number }
   | { type: 'won' }
   | { type: 'lost' };
 
-export type ActionError = 'not-now' | 'bad-path' | 'bad-slot' | 'no-coins';
+export type ActionError = 'not-now' | 'no-orbs' | 'bad-slot' | 'no-coins';
 
 export interface StepResult {
   state: GameState;

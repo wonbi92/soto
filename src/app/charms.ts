@@ -1,37 +1,42 @@
 import { CHARM_BY_ID } from '../content';
-import { MAX_CHARMS, amountOf, type Breakdown, type CharmDef, type CharmState } from '../core';
+import { CELLS, SIDE, amountOf, reach, type Box, type Breakdown, type CharmDef, type CharmState } from '../core';
 import { h } from './dom';
 import { FOOT, GATE, KIND_ICONS, spiritSvg } from './icons';
 import { S } from './strings';
 
-/** A small orb, looking just like the ones on the board; without a luck it stands for any orb. */
+/** A small orb, looking just like the ones on the strings; without a luck it stands for any orb. */
 export const miniOrb = (kind: number | null, cls = ''): HTMLElement =>
   h(`i.mini${cls}`, { 'data-kind': kind ?? 'any', svg: kind === null ? undefined : KIND_ICONS[kind] });
-const slipMark = (cls = ''): HTMLElement => h(`i.slipmark${cls}`);
+
+/** The box in small, seen from the middle cell: the dark one is the charm itself, the marked ones are those it looks at. */
+const cellMark = ({ trigger }: CharmDef): HTMLElement => {
+  const at = trigger.on === 'line' ? SIDE : 4;
+  const seen = reach(trigger, at);
+  return h('i.cellmark', { 'data-on': trigger.on }, ...Array.from({ length: CELLS }, (_, i) => h(`u${i === at ? '.self' : seen.includes(i) ? '.seen' : ''}`)));
+};
 
 /** The trigger as a picture of the thing on the screen that sets the charm off, with two or three words. */
-function pictogram({ trigger }: CharmDef): HTMLElement {
+function pictogram(def: CharmDef): HTMLElement {
+  const { trigger } = def;
   const t = S.trigger;
   const draw = (caption: string, ...parts: HTMLElement[]): HTMLElement => h('div.trig', { 'data-on': trigger.on }, h('div.pic', null, ...parts), h('small', null, caption));
   switch (trigger.on) {
     case 'orbs': return draw(t.each, miniOrb(trigger.kind));
-    case 'luck': return draw(t.link, miniOrb(trigger.kind, '.back'), miniOrb(trigger.kind, '.back'), miniOrb(trigger.kind));
+    case 'luck': return draw(t.goes, miniOrb(trigger.kind, '.back'), miniOrb(trigger.kind));
     case 'every': return draw(t.each, miniOrb(null));
-    case 'length': return draw(t.atLeast, h('i.length', null, `${trigger.min}개`));
+    case 'count': return draw(t.atLeast, h('i.length', null, `${trigger.min}개`));
     case 'same': return draw(t.same, miniOrb(null), h('b', null, '='), miniOrb(null));
     case 'coins': return draw(t.each, h('i.coin'));
     case 'rich': return draw(t.have, h('i.coin'), h('b', null, `${trigger.min}+`));
     case 'last': return draw(t.last, h('i.foot.red', { svg: FOOT }), h('i.gatemark', { svg: GATE }));
     case 'steps': return draw(t.step, h('i.ghost', { svg: spiritSvg(false) }), h('i.foot', { svg: FOOT }));
-    case 'left': return draw(t.slip, slipMark(), h('b', null, '◀'), slipMark('.self'));
-    case 'right': return draw(t.right, slipMark('.self'), h('b', null, '▶'), slipMark());
-    case 'first': return draw(t.first, slipMark(), h('b', null, '◀⋯'), slipMark('.self'));
-    case 'bridge': return draw(t.bridge, miniOrb(3, '.wild'));
+    case 'bridge': return draw(t.bridge, miniOrb(3), h('b', null, '+'), miniOrb(null));
+    default: return draw(t[trigger.on], cellMark(def));
   }
 }
 
 /** The number a charm changes: which box, then + or × and how much. */
-export function amountTag(def: CharmDef, amount: number): HTMLElement {
+function amountTag(def: CharmDef, amount: number): HTMLElement {
   return h('div.amt', { 'data-op': def.op }, S.box[def.op] ? h('small', null, def.grow ? S.growing(S.box[def.op]) : S.box[def.op]) : null, h('b', null, S.amount(def.op, amount)));
 }
 
@@ -44,37 +49,51 @@ export function slipFace(charm: CharmState): HTMLElement {
 interface Hooks {
   canDrag: () => boolean;
   tap: (slot: number) => void;
-  order: (from: number, to: number) => void;
+  swap: (from: number, to: number) => void;
+  /** The charm from cell `from` is being held over another cell. */
+  over: (from: number) => void;
 }
 
-/** The five charm slots. Slips are absolutely placed so they can slide past each other. */
-export class CharmRow {
+/** The charm box: nine cells. Slips are absolutely placed so they can slide past each other. */
+export class CharmBox {
   readonly el = h('div.charms');
+  private readonly cells: HTMLElement[];
+  /** Rings above the slips that show which cells a position charm looks at. */
+  private readonly rings: HTMLElement[];
   private slips = new Map<string, HTMLElement>();
-  private charms: readonly CharmState[] = [];
+  private box: Box = [];
 
   constructor(private readonly hooks: Hooks) {
-    for (let i = 0; i < MAX_CHARMS; i++) this.el.append(h('div.slot', { style: `--i:${i}` }, S.emptySlot));
+    const place = (i: number): string => `--x:${i % SIDE};--y:${Math.floor(i / SIDE)}`;
+    this.cells = Array.from({ length: CELLS }, (_, i) => h('button.slot', { type: 'button', style: place(i), 'aria-label': S.emptyCell(i + 1), onclick: () => hooks.tap(i) }, h('small', null, String(i + 1))));
+    this.rings = Array.from({ length: CELLS }, (_, i) => h('i.ring', { style: place(i) }));
+    this.el.append(...this.cells, ...this.rings);
   }
 
-  show(charms: readonly CharmState[]): void {
-    this.charms = charms;
+  private put(el: HTMLElement, slot: number): void {
+    el.style.setProperty('--x', String(slot % SIDE));
+    el.style.setProperty('--y', String(Math.floor(slot / SIDE)));
+  }
+
+  show(box: Box): void {
+    this.box = box;
     for (const [id, el] of this.slips) {
-      if (charms.some((c) => c.id === id)) continue;
+      if (box.some((c) => c?.id === id)) continue;
       el.remove();
       this.slips.delete(id);
     }
-    charms.forEach((c, slot) => {
+    box.forEach((c, slot) => {
+      if (!c) return;
       const def = CHARM_BY_ID[c.id]!;
       let el = this.slips.get(c.id);
       if (!el) {
-        el = h('button.slip', { type: 'button', 'data-id': c.id }, slipFace(c));
+        el = h('button.slip', { type: 'button', 'data-id': c.id, 'data-on': def.trigger.on }, slipFace(c));
         el.querySelector('.amt')!.append(h('div.tag'));
         this.slips.set(c.id, el);
         this.grab(el, c.id);
-        this.el.append(el);
+        this.rings[0]!.before(el);
       }
-      el.style.setProperty('--i', String(slot));
+      this.put(el, slot);
       const amount = amountOf(c);
       el.setAttribute('aria-label', S.slip(def.name, def.text(amount)));
       const number = el.querySelector('.amt b')!;
@@ -85,18 +104,37 @@ export class CharmRow {
     });
   }
 
+  /** The slip in a cell, or the bare cell. */
   at(slot: number): HTMLElement {
-    return this.slips.get(this.charms[slot]!.id)!;
+    const c = this.box[slot];
+    return c ? this.slips.get(c.id)! : this.cells[slot]!;
   }
 
   mark(cls: string, slots: readonly number[]): void {
-    this.charms.forEach((_, slot) => this.at(slot).classList.toggle(cls, slots.includes(slot)));
+    this.cells.forEach((cell, i) => {
+      cell.classList.toggle(cls, slots.includes(i));
+      if (this.box[i]) this.at(i).classList.toggle(cls, slots.includes(i));
+    });
   }
 
-  /** Shows on each slip what it will do for the path being drawn, or why it will do nothing. */
+  /** Lights the cells that the charm `id` looks at from `slot`. */
+  light(id: string | null, slot: number): void {
+    const trigger = id ? CHARM_BY_ID[id]!.trigger : null;
+    const seen = trigger ? reach(trigger, slot) : [];
+    // While it is held elsewhere, the charm it changes places with sits in its old cell.
+    const from = this.box.findIndex((c) => c?.id === id);
+    const holds = (i: number): boolean => Boolean(i === from ? this.box[slot] && from !== slot : this.box[i]);
+    this.rings.forEach((ring, i) => {
+      ring.classList.toggle('on', seen.includes(i));
+      ring.classList.toggle('counts', seen.includes(i) && (trigger!.on === 'gaps' ? !holds(i) : holds(i)));
+    });
+  }
+
+  /** Shows on each slip what it will do for the chosen orbs, or why it will do nothing. */
   preview(b: Breakdown | null): void {
     this.el.classList.toggle('previewing', b !== null);
-    this.charms.forEach((_, slot) => {
+    this.box.forEach((c, slot) => {
+      if (!c) return;
       const mine = b?.fires.filter((f) => f.slot === slot) ?? [];
       const el = this.at(slot);
       const tag = el.querySelector<HTMLElement>('.tag')!;
@@ -111,24 +149,27 @@ export class CharmRow {
   }
 
   private grab(el: HTMLElement, id: string): void {
-    let start: { x: number; id: number } | null = null;
+    let start: { x: number; y: number; id: number } | null = null;
     let dragging = false;
     let target = 0;
-    const slotOf = (): number => this.charms.findIndex((c) => c.id === id);
+    const slotOf = (): number => this.box.findIndex((c) => c?.id === id);
+    const settle = (): void => this.box.forEach((c, i) => c && this.put(this.slips.get(c.id)!, i));
     const end = (commit: boolean): void => {
       if (!start) return;
       start = null;
       el.style.removeProperty('--dx');
+      el.style.removeProperty('--dy');
       el.classList.remove('held');
       const from = slotOf();
-      this.charms.forEach((c, i) => this.slips.get(c.id)!.style.setProperty('--i', String(i)));
+      settle();
+      if (dragging) this.light(null, 0);
       if (!commit) return;
       if (!dragging) this.hooks.tap(from);
-      else if (target !== from) this.hooks.order(from, target);
+      else if (target !== from) this.hooks.swap(from, target);
     };
     el.addEventListener('pointerdown', (e) => {
       if (!e.isPrimary || start) return;
-      start = { x: e.clientX, id: e.pointerId };
+      start = { x: e.clientX, y: e.clientY, id: e.pointerId };
       dragging = false;
       target = slotOf();
       try {
@@ -140,15 +181,22 @@ export class CharmRow {
     el.addEventListener('pointermove', (e) => {
       if (!start || e.pointerId !== start.id) return;
       const dx = e.clientX - start.x;
-      if (!dragging && (Math.abs(dx) < 8 || !this.hooks.canDrag())) return;
-      dragging = true;
-      el.classList.add('held');
-      el.style.setProperty('--dx', `${dx}px`);
+      const dy = e.clientY - start.y;
+      if (!dragging && (Math.hypot(dx, dy) < 8 || !this.hooks.canDrag())) return;
       const from = slotOf();
-      target = Math.max(0, Math.min(this.charms.length - 1, Math.round(from + dx / (this.el.clientWidth / MAX_CHARMS))));
-      const order = this.charms.map((c) => c.id);
-      order.splice(target, 0, ...order.splice(from, 1));
-      order.forEach((other, i) => other !== id && this.slips.get(other)!.style.setProperty('--i', String(i)));
+      const clamp = (v: number): number => Math.max(0, Math.min(SIDE - 1, Math.round(v)));
+      const over = clamp((from % SIDE) + dx / (this.el.clientWidth / SIDE)) + SIDE * clamp(Math.floor(from / SIDE) + dy / (this.el.clientHeight / SIDE));
+      el.style.setProperty('--dx', `${dx}px`);
+      el.style.setProperty('--dy', `${dy}px`);
+      if (dragging && over === target) return;
+      dragging = true;
+      target = over;
+      el.classList.add('held');
+      settle();
+      const other = this.box[over];
+      if (other && over !== from) this.put(this.slips.get(other.id)!, from);
+      this.hooks.over(from);
+      this.light(id, over);
     });
     el.addEventListener('pointerup', () => end(true));
     el.addEventListener('pointercancel', () => end(false));

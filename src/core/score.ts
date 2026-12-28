@@ -1,12 +1,12 @@
 import { CHARM_BY_ID, SPIRITS } from '../content';
-import { HEALTH, isPath, pathKind } from './board';
+import { reach } from './grid';
 import {
-  ORB_POINTS, type Breakdown, type CharmDef, type CharmState, type Fire, type GameState, type Kind, type Miss,
+  HEALTH, ORB_POINTS, type Box, type Breakdown, type CharmDef, type CharmState, type Fire, type GameState, type Group, type Kind, type Miss,
 } from './types';
 
-export type Scored = Pick<GameState, 'charms' | 'coins' | 'steps' | 'prevKind'> & { /** Steps already taken. */ taken: number };
+export type Scored = Pick<GameState, 'box' | 'coins' | 'steps' | 'prevKind'> & { /** Steps already taken. */ taken: number };
 
-export const hasBridge = (charms: readonly CharmState[]): boolean => charms.some((c) => CHARM_BY_ID[c.id]!.op === 'bridge');
+export const hasBridge = (box: Box): boolean => box.some((c) => c && CHARM_BY_ID[c.id]!.op === 'bridge');
 
 /** The number on a slip: level and growth are already in it, so this is what applies. */
 export const amountOf = (charm: CharmState): number => {
@@ -14,29 +14,33 @@ export const amountOf = (charm: CharmState): number => {
   return def.base + def.up * (charm.level - 1) + charm.value;
 };
 
-/** Scores a path by what matters about it: its luck, its length and how many health orbs it holds. */
-export function scoreChain(state: Scored, kind: Kind, count: number, health = kind === HEALTH ? count : 0): Breakdown {
-  const { charms, steps, taken, prevKind } = state;
-  const defs = charms.map((c) => CHARM_BY_ID[c.id]!);
-  const amounts = charms.map(amountOf);
+/** The one scoring function: both modes, the preview and the real move all come through here. */
+export function score(state: Scored, group: Group): Breakdown {
+  const { box, steps, taken, prevKind } = state;
+  const { kind, count, health } = group;
+  const defs = box.map((c) => (c ? CHARM_BY_ID[c.id]! : null));
   const fires: Fire[] = [];
-  const misses: (Miss | null)[] = charms.map(() => null);
+  const misses: (Miss | null)[] = box.map(() => null);
   const basePoints = count * ORB_POINTS;
   let points = basePoints;
   let mult = 1;
   let coins = state.coins;
 
+  const out = (k: Kind): number => (k === HEALTH ? health : k === kind ? count - health : 0);
+  const filled = (cells: number[]): number => cells.filter((c) => box[c]).length;
+
   /** How many times the trigger counts right now, or why it does not. */
   const read = ({ trigger }: CharmDef, slot: number): number | Miss => {
+    const cells = reach(trigger, slot);
     switch (trigger.on) {
       case 'orbs':
-        return trigger.kind === kind ? (kind === HEALTH ? health : count) : { why: 'luck', kind: trigger.kind };
+        return out(trigger.kind) || { why: 'luck', kind: trigger.kind };
       case 'luck':
-        return trigger.kind === kind ? 1 : { why: 'luck', kind: trigger.kind };
+        return out(trigger.kind) ? 1 : { why: 'luck', kind: trigger.kind };
       case 'every':
         return count;
-      case 'length':
-        return count >= trigger.min ? 1 : { why: 'length', need: trigger.min, have: count };
+      case 'count':
+        return count >= trigger.min ? 1 : { why: 'count', need: trigger.min, have: count };
       case 'same':
         return kind === prevKind ? 1 : { why: 'same', prev: prevKind };
       case 'coins':
@@ -47,28 +51,33 @@ export function scoreChain(state: Scored, kind: Kind, count: number, health = ki
         return steps === 1 ? 1 : { why: 'last' };
       case 'steps':
         return taken || { why: 'steps' };
-      case 'left':
-        return slot || { why: 'left' };
-      case 'right':
-        return defs[slot + 1] ? 1 : { why: 'right' };
-      case 'first':
-        return slot ? 1 : { why: 'self' };
       case 'bridge':
         return kind !== HEALTH && health ? health : { why: 'bridge' };
+      case 'right':
+      case 'below':
+        return filled(cells) ? 1 : { why: trigger.on };
+      case 'above':
+        return !filled(cells) ? { why: 'above' } : fires.some((f) => f.slot === cells[0]) ? 1 : { why: 'quiet' };
+      case 'touch':
+        return filled(cells) || { why: 'touch' };
+      case 'gaps':
+        return cells.length - filled(cells) || { why: 'gaps' };
+      case 'line':
+        return filled(cells) === cells.length ? 1 : { why: 'line', have: filled(cells) + 1 };
     }
   };
 
   // A charm that is making another one fire cannot be fired itself, so two of them never loop.
   const busy = new Set<number>();
   const fire = (slot: number, via: number | null): boolean => {
-    const def = defs[slot]!;
-    if (busy.has(slot) || (via !== null && def.op === 'bridge')) return false;
+    const def = defs[slot];
+    if (!def || busy.has(slot) || (via !== null && def.op === 'bridge')) return false;
     const units = read(def, slot);
     if (typeof units !== 'number') {
       if (via === null) misses[slot] = units;
       return false;
     }
-    const amount = amounts[slot]!;
+    const amount = amountOf(box[slot]!);
     const before = { points, mult, coins };
     const sums = def.op === 'points' || def.op === 'mult' || def.op === 'coins';
     const value = def.op === 'bridge' ? units : sums ? units * amount : amount;
@@ -80,7 +89,7 @@ export function scoreChain(state: Scored, kind: Kind, count: number, health = ki
     if (def.op === 'again') {
       const at = fires.length;
       busy.add(slot);
-      fire(def.trigger.on === 'first' ? 0 : slot + 1, slot);
+      fire(reach(def.trigger, slot)[0]!, slot);
       busy.delete(slot);
       if (fires.length === at) {
         fires.pop();
@@ -90,22 +99,26 @@ export function scoreChain(state: Scored, kind: Kind, count: number, health = ki
     }
     return true;
   };
-  for (let slot = 0; slot < charms.length; slot++) fire(slot, null);
+  for (let slot = 0; slot < box.length; slot++) fire(slot, null);
 
   // Growth comes once, after the move, so the number on a slip holds for the whole move.
-  const values = charms.map((c, slot) => c.value + (fires.some((f) => f.slot === slot) ? (defs[slot]!.grow ?? 0) : 0));
+  const values = box.map((c, slot) => (c?.value ?? 0) + (fires.some((f) => f.slot === slot) ? (defs[slot]!.grow ?? 0) : 0));
   return { kind, count, health, basePoints, fires, misses, points, mult, total: points * mult, coins, values };
 }
 
 export const stepsTaken = (state: GameState): number => SPIRITS[state.spirit]!.steps - state.steps;
 
-/** What a path would do, even while it is still too short to count. */
-export function scorePath(state: GameState, path: readonly number[]): Breakdown {
-  const health = path.filter((c) => state.board[c] === HEALTH).length;
-  return scoreChain({ ...state, taken: stepsTaken(state) }, pathKind(state.board, path, hasBridge(state.charms)), path.length, health);
+/** What goes out when the player sends one luck from the hand, or null when there is none of it. */
+export function groupOf(state: GameState, kind: Kind): Group | null {
+  const own = state.hand.filter((k) => k === kind).length;
+  const more = kind !== HEALTH && hasBridge(state.box) ? state.hand.filter((k) => k === HEALTH).length : 0;
+  return own ? { kind, count: own + more, health: kind === HEALTH ? own : more } : null;
 }
 
-/** Everything a move would do to the numbers, or null when the path is not a legal move. */
-export function scoreMove(state: GameState, path: readonly number[]): Breakdown | null {
-  return isPath(state.board, path, hasBridge(state.charms)) ? scorePath(state, path) : null;
+export const scoreGroup = (state: GameState, group: Group): Breakdown => score({ ...state, taken: stepsTaken(state) }, group);
+
+/** Everything sending out one luck would do to the numbers. */
+export function scorePlay(state: GameState, kind: Kind): Breakdown | null {
+  const group = groupOf(state, kind);
+  return group && scoreGroup(state, group);
 }

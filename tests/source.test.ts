@@ -49,6 +49,6 @@ describe('content', () => {
   });
   it('nine spirits, each harder than the last', () => {
     expect(SPIRITS).toHaveLength(9);
-    SPIRITS.slice(1).forEach((s, i) => expect(s.luck).toBeGreaterThan(SPIRITS[i]!.luck));
+    SPIRITS.slice(1).forEach((s, i) => (['hand', 'watch'] as const).forEach((mode) => expect(s.luck[mode]).toBeGreaterThan(SPIRITS[i]!.luck[mode])));
   });
 });

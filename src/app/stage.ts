@@ -16,7 +16,7 @@ export class Stage {
   private readonly steps = h('span.steps');
   private readonly next = h('span.next');
   private max = 1;
-  private shown = -1;
+  private shown = '';
 
   constructor() {
     this.el.append(
@@ -31,16 +31,17 @@ export class Stage {
   show(state: GameState): void {
     const def = SPIRITS[state.spirit]!;
     const next = SPIRITS[state.spirit + 1];
+    const key = `${state.mode}${state.spirit}`;
     this.el.dataset.watch = String(Math.floor(state.spirit / PER_WATCH));
-    if (this.shown !== state.spirit) {
-      this.shown = state.spirit;
-      this.max = def.luck;
+    if (this.shown !== key) {
+      this.shown = key;
+      this.max = def.luck[state.mode];
       this.el.style.setProperty('--n', String(def.steps + 1));
       this.path.replaceChildren(...Array.from({ length: def.steps }, () => h('i')));
       this.spirit.innerHTML = spiritSvg(isLeader(state.spirit));
       this.spirit.classList.toggle('leader', isLeader(state.spirit));
       this.name.replaceChildren(def.name, ...(isLeader(state.spirit) ? [h('em', null, S.leader)] : []));
-      this.next.textContent = next ? S.next(next.name, next.luck) : S.noNext;
+      this.next.textContent = next ? S.next(next.name, next.luck[state.mode]) : S.noNext;
       this.spirit.getAnimations().forEach((a) => a.cancel());
     }
     this.setLuck(state.left);

@@ -10,9 +10,8 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { preview } from 'vite';
-import { CHARM_BY_ID } from '../src/content';
-import { COLS, createGame, longestPaths, scoreMove, step, type Action, type GameEvent, type GameState, type Kind } from '../src/core';
-import { STRATEGIES, arrange, bestMove } from './bot';
+import { createGame, scorePlay, step, type Action, type GameEvent, type GameState, type Kind, type Mode } from '../src/core';
+import { STRATEGIES, arrange, choose, swaps } from './bot';
 
 const { chromium } = createRequire(import.meta.url)('playwright');
 const SHOTS = process.env.SMOKE_SHOTS ?? mkdtempSync(join(tmpdir(), 'soto-smoke-'));
@@ -20,7 +19,7 @@ mkdirSync(SHOTS, { recursive: true });
 
 const problems: string[] = [];
 const ok = (text: string) => console.log(`ok · ${text}`);
-const reader = STRATEGIES.reader;
+const { reader } = STRATEGIES;
 
 interface Point { x: number; y: number }
 
@@ -38,9 +37,9 @@ class Phone {
   }
 
   shot = (name: string) => this.page.screenshot({ path: join(SHOTS, `${this.tag}-${name}.png`) });
-  state = (): Promise<GameState> => this.page.evaluate('window.__chain.state');
-  load = (s: GameState) => this.page.evaluate((x: GameState) => (window as any).__chain.load(x), s);
-  idle = () => this.page.waitForFunction('!window.__chain.busy');
+  state = (): Promise<GameState> => this.page.evaluate('window.__soto.state');
+  load = (s: GameState) => this.page.evaluate((x: GameState) => (window as any).__soto.load(x), s);
+  idle = () => this.page.waitForFunction('!window.__soto.busy');
   touch = (type: string, p?: Point) => this.cdp.send('Input.dispatchTouchEvent', { type, touchPoints: p ? [p] : [] });
 
   async centre(selector: string, nth = 0): Promise<Point> {
@@ -64,25 +63,6 @@ class Phone {
       }
     }
   }
-  async cells(path: number[]): Promise<Point[]> {
-    const box = await this.page.locator('.board').boundingBox();
-    const s = box.width / COLS;
-    return path.map((c) => ({ x: box.x + ((c % COLS) + 0.5) * s, y: box.y + (Math.floor(c / COLS) + 0.5) * s }));
-  }
-  /** Draws a path; `hold` keeps the finger down. */
-  async draw(path: number[], hold = false): Promise<void> {
-    const points = await this.cells(path);
-    await this.touch('touchStart', points[0]);
-    await this.slide(points, 2);
-    if (!hold) await this.touch('touchEnd');
-  }
-  /** Waits until exactly these orbs are on the path. The browser hands out touch moves once per frame. */
-  async linked(path: number[]): Promise<void> {
-    const want = [...path].sort((a, b) => a - b).join();
-    const on = () => [...document.querySelectorAll('.orb')].flatMap((o, i) => (o.classList.contains('on') ? [i] : [])).join();
-    for (let i = 0; i < 20 && (await this.page.evaluate(on)) !== want; i++) await this.page.waitForTimeout(25);
-    assert.equal(await this.page.evaluate(on), want, `the finger links ${path.join()}`);
-  }
   async result(): Promise<number> {
     return Number((await this.page.locator('.result b').textContent()).replaceAll(',', ''));
   }
@@ -91,59 +71,79 @@ class Phone {
   async play(s: GameState, a: Action, skip = false): Promise<GameState> {
     const want = step(s, a);
     assert.equal(want.error, undefined);
-    if (a.type === 'move') {
-      await this.draw(a.path, true);
-      await this.linked(a.path);
-      assert.equal(await this.result(), scoreMove(s, a.path)!.total, 'the preview is exact');
-      await this.touch('touchEnd');
+    if (a.type === 'play') {
+      const string = `.string[data-kind="${a.kind}"]`;
+      const { total } = scorePlay(s, a.kind)!;
+      assert.equal(await this.page.locator(`${string} .foot span`).textContent(), total.toLocaleString('en-US'), 'the string tells the exact result');
+      await this.tap(string);
+      assert.equal(await this.result(), total, 'the preview is exact');
+      await this.tap(string);
       if (skip) await this.tap('.stage');
     } else if (a.type === 'take') {
       await this.tap('.cards > *', a.index);
-      if (a.replace !== undefined) {
+      if (a.slot !== undefined) {
         await this.page.waitForSelector('.choosing');
-        await this.touch('touchStart', await this.slip(s, a.replace));
-        await this.touch('touchEnd');
+        await this.tapCell(a.slot);
         await this.tap('.panel .btn.main');
       }
       await this.page.waitForTimeout(60);
-    } else if (a.type === 'order') {
-      const from = await this.slip(s, a.from);
-      await this.touch('touchStart', from);
-      await this.slide([from, await this.slip(s, a.to)], 5);
-      await this.touch('touchEnd');
-      await this.page.waitForTimeout(200);
+    } else if (a.type === 'swap') {
+      // Half of them by dragging, half by two taps.
+      if (a.from % 2) {
+        const from = await this.cell(a.from);
+        await this.touch('touchStart', from);
+        await this.slide([from, await this.cell(a.to)], 6);
+        await this.touch('touchEnd');
+      } else {
+        await this.tapCell(a.from);
+        await this.tapCell(a.to);
+      }
+      await this.page.waitForTimeout(170);
     } else await this.tap(`[data-act="${a.type}"]`);
     await this.idle();
     assert.deepEqual(await this.state(), want.state, `the page agrees after ${JSON.stringify(a)}`);
     return want.state;
   }
-  slip(s: GameState, slot: number): Promise<Point> {
-    return this.centre(`.slip[aria-label^="${CHARM_BY_ID[s.charms[slot]!.id]!.name}."]`);
+  /** Presses 시작 and looks on, until the spirit is gone or at the gate. */
+  async watch(s: GameState, skip = false): Promise<GameState> {
+    const spirit = s.spirit;
+    while (s.status === 'play' && s.spirit === spirit) s = step(s, { type: 'next' }).state;
+    await this.tap('.go');
+    while (skip && (await this.page.evaluate('window.__soto.busy'))) await this.tap('.stage');
+    await this.idle();
+    assert.deepEqual(await this.state(), s, 'the page agrees after a fight');
+    return s;
+  }
+  /** Nothing in a stall card sticks out of it, and no picture runs into its number. */
+  async fits(): Promise<void> {
+    const bad = await this.page.evaluate(`[...document.querySelectorAll('button.card')].flatMap((card) => {
+      const c = card.getBoundingClientRect();
+      const out = [...card.querySelectorAll(':scope > *')].filter((el) => !el.hidden && el.getBoundingClientRect().bottom > c.bottom + 1).map((el) => 'sticks out: ' + card.textContent + ' / ' + el.className);
+      const pic = card.querySelector('.pic'), last = pic.lastElementChild.getBoundingClientRect(), first = pic.firstElementChild.getBoundingClientRect(), amt = card.querySelector('.amt').getBoundingClientRect();
+      return last.right > amt.left + 2 || first.left < c.left ? [...out, 'picture: ' + card.textContent] : out;
+    })`);
+    for (const line of bad as string[]) MISFITS.add(line);
+  }
+  cell = (slot: number): Promise<Point> => this.centre('.slot', slot);
+  async tapCell(slot: number): Promise<void> {
+    await this.touch('touchStart', await this.cell(slot));
+    await this.touch('touchEnd');
+    await this.page.waitForTimeout(40);
   }
 }
 
-function plan(s: GameState): Action {
-  return s.status === 'stall' ? reader.shop(s, () => 0) : { type: 'move', path: bestMove(s) };
-}
-function ordering(s: GameState): Action[] {
-  const want = arrange(s.charms, s).map((c) => c.id);
-  const actions: Action[] = [];
-  for (let to = 0; to < want.length; to++) {
-    const from = s.charms.findIndex((c) => c.id === want[to]);
-    if (from === to) continue;
-    actions.push({ type: 'order', from, to });
-    s = step(s, actions.at(-1)!).state;
-  }
-  return actions;
-}
-/** Finds a seed whose night is won, with an upgrade, a bought charm and one sent away from a full row. */
-function winningSeed(): number {
-  for (let seed = 1; seed < 400; seed++) {
-    let s = createGame(seed);
+const MISFITS = new Set<string>();
+const MODES: Mode[] = ['hand', 'watch'];
+const plan = (s: GameState): Action => (s.status === 'stall' ? reader.shop(s, () => 0) : s.mode === 'watch' ? { type: 'next' } : { type: 'play', kind: choose(s) });
+
+/** Finds a seed whose night is won, with an upgrade, a bought charm and one sent away from a full box. */
+function winningSeed(mode: Mode): number {
+  for (let seed = 1; seed < 200; seed++) {
+    let s = createGame(seed, mode);
     const events: GameEvent[] = [];
     while (s.status === 'play' || s.status === 'stall') {
       const a = plan(s);
-      if (a.type === 'leave') for (const o of ordering(s)) s = step(s, o).state;
+      if (a.type === 'leave') for (const o of swaps(s, arrange(s.box, s))) s = step(s, o).state;
       const r = step(s, a);
       events.push(...r.events);
       s = r.state;
@@ -153,171 +153,186 @@ function winningSeed(): number {
   }
   throw new Error('no winning seed');
 }
-const SEED = winningSeed();
+const SEEDS = { hand: winningSeed('hand'), watch: winningSeed('watch') };
+
+/** A box with every kind of position charm, on the last step. */
+const slips = (list: string): GameState['box'] =>
+  list.split(' ').map((text) => (text === '.' ? null : { id: text.split(':')[0]!, level: Number(text.split(':')[1] ?? 1), value: 0 }));
+const middle = (mode: Mode): GameState => ({
+  ...step(createGame(5, mode), { type: 'leave' }).state,
+  spirit: 4, left: 9000, steps: mode === 'watch' ? 5 : 2, moves: 9, coins: 9, prevKind: 0,
+  ...(mode === 'hand' ? { hand: [0, 0, 0, 3, 3, 4] as Kind[], queue: [2, 0, 1] as Kind[] } : {}),
+  box: slips('tie:2 patience touch shadow . brink many gap stair'),
+});
 
 const server = await preview({ preview: { port: 0, host: '127.0.0.1' }, logLevel: 'silent' });
 const url = `${server.resolvedUrls!.local[0]}`;
 const browser = await chromium.launch();
 try {
   for (const [width, height] of [[390, 844], [360, 640]] as const) {
-    const phone = await Phone.open(browser, url, width, height, `${width}`);
-    await phone.shot('01-start');
-    await phone.tap('.overlay .btn.main');
-    await phone.page.waitForTimeout(200);
-    await phone.shot('02-opening-stall');
-    await phone.tap('.card', 1);
-    await phone.page.waitForTimeout(400);
-    assert.equal((await phone.state()).charms.length, 1, 'the first charm is taken before the first move');
-    await phone.tap('[data-act="leave"]');
-    await phone.page.waitForTimeout(700);
-    await phone.shot('02-first-move');
-    assert.equal(await phone.page.evaluate('document.scrollingElement.scrollHeight <= innerHeight && document.documentElement.scrollWidth <= innerWidth'), true, 'nothing scrolls');
-    const orb = await phone.page.locator('.orb').first().boundingBox();
-    assert(orb.width >= 44, `orbs are big enough: ${orb.width}`);
-
-    // Undo by going back over the previous orb, and cancel by letting go of a short path.
-    let s = await phone.state();
-    const long = longestPaths(s.board).sort((a, b) => b.length - a.length)[0]!;
-    const points = await phone.cells(long);
-    await phone.draw(long.slice(0, 4), true);
-    if (long.length >= 4) {
-      await phone.page.waitForTimeout(50);
-      assert.equal(await phone.page.locator('.orb.on').count(), 4);
-      await phone.slide([points[3]!, points[2]!, points[1]!]);
-    }
-    await phone.page.waitForTimeout(50);
-    assert.equal(await phone.page.locator('.orb.on').count(), 2, 'dragging back undoes');
-    await phone.touch('touchEnd');
-    assert.deepEqual(await phone.state(), s, 'a short path does nothing');
-
-    // A plain move without charms is quick.
-    await phone.load({ ...s, charms: [], left: 1000 });
-    const began = Date.now();
-    await phone.draw(long.slice(0, 3));
-    const released = Date.now();
-    await phone.idle();
-    ok(`${width}×${height}: a plain move takes ${Date.now() - released} ms (drawn in ${released - began} ms)`);
-
-    // A whole night by touch, winning.
-    s = createGame(SEED);
-    await phone.load(s);
-    let replaced = 0;
-    const seen = new Set<string>();
-    const once = async (name: string, when: boolean): Promise<void> => {
-      if (!when || seen.has(name)) return;
-      seen.add(name);
-      await phone.page.waitForTimeout(500);
-      await phone.shot(name);
-    };
-    while (s.status === 'play' || s.status === 'stall') {
-      const a = plan(s);
-      if (s.stall) {
-        const owned = (id: string | null): boolean => s.charms.some((c) => c.id === id);
-        await once('03-stall-early', s.spirit === 1);
-        await once('03-stall-duplicate', s.spirit > 2 && s.stall.offer.some(owned));
-        await once('03-stall-buying', s.spirit > 3 && !s.stall.free);
+    for (const mode of MODES) {
+      const phone = await Phone.open(browser, url, width, height, `${width}-${mode}`);
+      const { page } = phone;
+      await phone.shot('01-start');
+      await phone.tap(`.mode[data-mode="${mode}"]`);
+      await page.waitForTimeout(200);
+      await phone.shot('02-opening-stall');
+      await phone.tap('.card', 1);
+      await page.waitForTimeout(400);
+      assert.equal((await phone.state()).box.filter(Boolean).length, 1, 'the first charm is taken before the first move');
+      await phone.tap('[data-act="leave"]');
+      await page.waitForTimeout(700);
+      await phone.shot('03-first-move');
+      assert.equal(await page.evaluate('document.scrollingElement.scrollHeight <= innerHeight && document.documentElement.scrollWidth <= innerWidth'), true, 'nothing scrolls');
+      for (const el of await page.locator(mode === 'hand' ? '.string' : '.go').all()) {
+        const box = await el.boundingBox();
+        assert(box.width >= 44 && box.height >= 38 && box.y + box.height <= height, `big enough and on screen: ${JSON.stringify(box)}`);
       }
-      if (a.type === 'take' && a.replace !== undefined && !replaced++) {
-        await phone.tap('.cards > *', a.index);
-        await phone.touch('touchStart', await phone.slip(s, a.replace));
-        await phone.touch('touchEnd');
-        await phone.page.waitForTimeout(100);
-        await phone.shot('04-replace');
-        await phone.tap('.panel .btn');
+
+      // The middle of a night: what a chosen luck would do, why slips stay quiet, and the cells a charm looks at.
+      let s = middle(mode);
+      await phone.load(s);
+      await page.waitForTimeout(150);
+      await phone.shot('04-ready');
+      if (mode === 'hand') {
+        await phone.tap('.string[data-kind="0"]');
+        await page.waitForTimeout(200);
+        await phone.shot('05-chosen');
+        const tags = (await page.locator('.slip .tag').allTextContents()).map((t: string) => t.replace('\n', ' '));
+        for (const t of ['배수+12', '배수+6', '배수+4', '점수+10', '한 걸음 앞일 때', '5개 필요 지금 3', '가리킨 곳 발동 안 함']) assert(tags.includes(t), `${t} in ${tags}`);
+        assert.deepEqual(await phone.state(), s, 'looking changes nothing');
       }
-      if (a.type === 'move' && s.spirit === 7) {
-        await phone.draw(a.path, true);
-        await phone.linked(a.path);
-        await phone.shot('05-drag-late');
-        await phone.touch('touchEnd');
+      await phone.tapCell(2);
+      await page.waitForTimeout(150);
+      await phone.shot('06-picked');
+      assert.equal(await page.locator('.ring.on').count(), 2, 'the cells it looks at light up');
+      const from = await phone.cell(2);
+      await phone.touch('touchStart', from);
+      await phone.slide([from, await phone.cell(4)], 8);
+      await page.waitForTimeout(180);
+      await phone.shot('07-arranging');
+      assert.equal(await page.locator('.ring.on').count(), 4);
+      await phone.touch('touchEnd');
+      s = step(s, { type: 'swap', from: 2, to: 4 }).state;
+      assert.deepEqual(await phone.state(), s);
+      await page.waitForTimeout(150);
+
+      // One move or one fight, and its breakdown.
+      if (mode === 'hand') s = await phone.play(s, { type: 'play', kind: 0 });
+      else {
+        s = { ...s, left: 1e6 };
+        await phone.load(s);
+        await phone.tap('.go');
+        await page.waitForFunction('window.__soto.state.steps === 3', undefined, { timeout: 20000 });
+        await page.waitForTimeout(900);
+        await phone.shot('08-mid-fight');
+        assert.equal(await page.evaluate('window.__soto.busy'), true);
+        await phone.tapCell(0);
         await phone.idle();
-        s = step(s, a).state;
-        continue;
+        await page.waitForTimeout(100);
+        s = await phone.state();
+        assert.equal(s.status, 'lost');
+        await page.evaluate("document.querySelector('.overlay').hidden = true");
       }
-      if (a.type === 'leave') for (const o of ordering(s)) s = await phone.play(s, o);
-      s = await phone.play(s, a, s.moves % 3 === 1);
+      await page.waitForTimeout(400);
+      await phone.tap('.box.result');
+      if (mode === 'watch') await phone.tap('.pager .icon', 0);
+      await phone.shot('09-breakdown');
+      await phone.tap('.overlay .btn.main');
+      if (mode === 'hand') {
+        await phone.tapCell(0);
+        await phone.tapCell(0);
+        assert.match(await page.locator('.overlay').textContent(), /연애 구슬 1개당/);
+        await phone.shot('10-slip-info');
+        await phone.tap('.overlay .btn.main');
+      }
+
+      // A whole night by touch, winning. Only the time the page takes is counted.
+      s = createGame(SEEDS[mode], mode);
+      await phone.load(s);
+      let replaced = 0;
+      let busy = 0;
+      const seen = new Set<string>();
+      const once = async (name: string, when: boolean): Promise<void> => {
+        if (!when || seen.has(name)) return;
+        seen.add(name);
+        await page.waitForTimeout(1200);
+        await phone.shot(name);
+      };
+      while (s.status === 'play' || s.status === 'stall') {
+        const a = plan(s);
+        if (s.stall) {
+          await phone.fits();
+          const owned = (id: string | null): boolean => s.box.some((c) => c?.id === id);
+          await once('11-stall-early', s.spirit === 1);
+          await once('11-stall-upgrade', s.spirit > 2 && s.stall.offer.some(owned));
+        }
+        if (a.type === 'take' && a.slot !== undefined && !replaced++) {
+          await phone.tap('.cards > *', a.index);
+          await phone.tapCell(a.slot);
+          await page.waitForTimeout(100);
+          await phone.shot('12-replace');
+          await phone.tap('.panel .btn');
+        }
+        if (a.type === 'leave') for (const o of swaps(s, arrange(s.box, s))) s = await phone.play(s, o);
+        await once('13-late', s.status === 'play' && s.spirit === 7);
+        const began = Date.now();
+        s = a.type === 'next' ? await phone.watch(s, width === 360) : await phone.play(s, a, width === 360);
+        if (a.type === 'next' || a.type === 'play') busy += Date.now() - began;
+      }
+      assert.equal(s.status, 'won');
+      assert(replaced > 0);
+      await page.waitForTimeout(700);
+      await phone.shot('14-won');
+      assert.equal(await page.evaluate("(() => { const r = document.querySelector('.sheet').getBoundingClientRect(); return r.top >= 0 && r.bottom <= innerHeight; })()"), true, 'the end sheet fits');
+      ok(`${width}×${height} ${mode}: won a night by touch in ${s.moves} moves, best move ${s.best!.total}, ${replaced} charm(s) sent away, ${(busy / 1000).toFixed(0)} s of moves${width === 360 ? ' (skipping)' : ''}`);
+      await phone.tap('.overlay .btn.main');
+      assert.deepEqual([(await phone.state()).status, (await phone.state()).mode], ['stall', mode]);
+
+      // Losing: no charms.
+      s = createGame(3, mode);
+      await phone.load(s);
+      while (s.status === 'play' || s.status === 'stall') {
+        if (s.status === 'stall') s = await phone.play(s, { type: 'leave' });
+        else s = mode === 'watch' ? await phone.watch(s, true) : await phone.play(s, { type: 'play', kind: s.hand[0]! }, true);
+      }
+      assert.equal(s.status, 'lost');
+      await page.waitForTimeout(200);
+      await phone.shot('15-lost');
+      await phone.tap('.overlay .btn:not(.main)');
+      assert.deepEqual(await phone.state(), createGame(3, mode), 'the same night starts over');
+
+      // Help, mute, and the way over to the other mode.
+      await phone.tap('.icon', 0);
+      await phone.tap('.icon', 1);
+      await phone.shot('16-help');
+      await phone.tap('.overlay .switch');
+      assert.notEqual((await phone.state()).mode, mode);
+      ok(`${width}×${height} ${mode}: loses, retries, explains charms, changes over`);
+      await phone.context.close();
     }
-    assert.equal(s.status, 'won');
-    assert(replaced > 0);
-    await phone.page.waitForTimeout(700);
-    await phone.shot('06-won');
-    ok(`${width}×${height}: won a night by touch in ${s.moves} moves, best move ${s.best!.total}, ${replaced} charm(s) sent away`);
-    await phone.tap('.overlay .btn.main');
-    assert.equal((await phone.state()).status, 'stall');
-
-    // Losing: no charms.
-    s = createGame(3);
-    await phone.load(s);
-    while (s.status === 'play' || s.status === 'stall') {
-      if (s.steps === 1 && s.status === 'play') await phone.shot('07-last-step');
-      s = await phone.play(s, s.status === 'stall' ? { type: 'leave' } : { type: 'move', path: bestMove(s).slice(0, 3) });
-    }
-    assert.equal(s.status, 'lost');
-    await phone.page.waitForTimeout(200);
-    await phone.shot('08-lost');
-    await phone.tap('.overlay .btn:not(.main)');
-    assert.deepEqual(await phone.state(), createGame(3), 'the same night starts over');
-
-    // While the finger is down every slip says what it will do or why not.
-    const five = [13, 14, 21, 22, 27];
-    const night = step(createGame(5), { type: 'leave' }).state;
-    const learn: GameState = {
-      ...night, spirit: 4, left: 3000, steps: 3, coins: 9, moves: 9, prevKind: 4,
-      board: night.board.map((k, i) => (five.includes(i) ? 0 : k === 0 ? 4 : k)) as Kind[],
-      charms: ['tie', 'long', 'granary', 'patience', 'brink'].map((id) => ({ id, level: 1, value: 0 })),
-    };
-    await phone.load(learn);
-    await phone.shot('09-row');
-    await phone.draw(five, true);
-    await phone.linked(five);
-    await phone.page.waitForTimeout(150);
-    await phone.shot('09-drag-reasons');
-    const tags = await phone.page.locator('.slip .tag').allTextContents();
-    assert.deepEqual(tags.map((t: string) => t.replace('\n', ' ')), ['배수+10', '6개 필요 지금 5', '엽전 20개 지금 9', '배수+6', '한 걸음 앞일 때']);
-    await phone.touch('touchEnd');
-    await phone.idle();
-
-    // The result opens the breakdown of the last move.
-    await phone.page.waitForTimeout(400);
-    await phone.tap('.box.result');
-    assert.equal(await phone.page.locator('.steps-list li').count(), 3, 'one line for the orbs and one for each firing');
-    await phone.shot('10-breakdown');
-    await phone.tap('.overlay .btn.main');
-
-    // Tapping a slip explains it, and moves it; help and mute.
-    await phone.tap('.slip', 0);
-    assert.match(await phone.page.locator('.overlay').textContent(), /인연부/);
-    await phone.shot('11-slip-info');
-    await phone.tap('.info .buttons .btn', 1);
-    assert.equal((await phone.state()).charms[1]!.id, 'tie');
-    await phone.tap('.overlay > .sheet > .btn.main');
-    await phone.tap('.icon', 0);
-    await phone.tap('.icon', 1);
-    await phone.shot('12-help');
-    await phone.tap('.overlay .btn.main');
-    ok(`${width}×${height}: loses, retries, explains charms`);
-    await phone.context.close();
   }
+
+  assert.deepEqual([...MISFITS], [], 'stall cards fit');
 
   // The long sequence, frame by frame.
   const phone = await Phone.open(browser, url, 390, 844, 'late');
-  const path = [13, 14, 21, 22, 27];
-  const board = createGame(11).board.map((k, i) => (path.includes(i) ? 0 : k === 0 ? 4 : k)) as Kind[];
   const late: GameState = {
-    ...step(createGame(11), { type: 'leave' }).state, board, spirit: 7, left: 38000, steps: 1, coins: 9, prevKind: 0, moves: 20,
-    charms: [['tie', 2], ['devoted', 1], ['patience', 2], ['echo', 1], ['brink', 2]].map(([id, level]) => ({ id: String(id), level: Number(level), value: 0 })),
+    ...middle('hand'), spirit: 7, left: 50000, steps: 1, moves: 20, hand: [0, 0, 0, 0, 3, 4],
+    box: slips('tie:2 touch:2 patience:2 devoted shadow . line brink:2 stair'),
   };
   await phone.load(late);
-  const total = scoreMove(late, path)!.total;
-  await phone.draw(path, true);
-  await phone.shot('00-drag');
+  const expected = scorePlay(late, 0)!;
+  await phone.tap('.string[data-kind="0"]');
+  await phone.page.waitForTimeout(150);
+  await phone.shot('00-chosen');
   const frames: { data: string; at: number }[] = [];
   phone.cdp.on('Page.screencastFrame', (f: any) => {
     frames.push({ data: f.data, at: f.metadata.timestamp * 1000 });
     void phone.cdp.send('Page.screencastFrameAck', { sessionId: f.sessionId });
   });
   await phone.cdp.send('Page.startScreencast', { format: 'jpeg', quality: 80, maxWidth: 390, maxHeight: 844 });
-  await phone.touch('touchEnd');
+  await phone.tap('.string[data-kind="0"]');
   const start = Date.now();
   await phone.idle();
   const took = Date.now() - start;
@@ -325,8 +340,9 @@ try {
   // The next stall still knows the move, and shows what each charm would have made of it.
   await phone.page.waitForTimeout(600);
   await phone.shot('01-stall');
-  await phone.tap('.recall');
-  assert.equal(await phone.page.locator('.steps-list li').count(), 1 + scoreMove(late, path)!.fires.length);
+  if ((await phone.state()).status === 'stall') await phone.tap('.recall');
+  else await phone.page.evaluate("document.querySelector('.overlay').hidden = true").then(() => phone.tap('.box.result'));
+  assert.equal(await phone.page.locator('.steps-list li').count(), 1 + expected.fires.length);
   await phone.shot('02-breakdown');
   // Contact sheets: 12 frames each, about 90 ms apart.
   const kept: typeof frames = [];
@@ -341,24 +357,29 @@ try {
     );
     await sheet.screenshot({ path: join(SHOTS, `late-sheet-${1 + i / 12}.png`), clip: { x: 0, y: 0, width: 1200, height: 900 } });
   }
-  ok(`a ${total}-point move with ${scoreMove(late, path)!.fires.length} firings takes ${took} ms (${frames.length} frames)`);
+  ok(`a ${expected.total}-point move with ${expected.fires.length} firings takes ${took} ms (${frames.length} frames)`);
   await phone.context.close();
 
   // Mouse on a wide window, and the single file straight from disk.
   const wide = await browser.newPage({ viewport: { width: 1280, height: 960 } });
   await wide.goto(url);
-  await wide.locator('.overlay .btn.main').click();
+  await wide.locator('.mode').first().click();
   await wide.locator('.card').first().click();
   await wide.waitForTimeout(500);
+  await wide.locator('[data-act="leave"]').click();
+  await wide.waitForTimeout(500);
   await wide.screenshot({ path: join(SHOTS, 'wide.png') });
-  const file = await Phone.open(browser, pathToFileURL(resolve('dist/artifact/index.html')).href, 390, 844, 'file');
-  await file.tap('.overlay .btn.main');
-  await file.tap('.card', 0);
-  await file.page.waitForTimeout(100);
-  await file.tap('[data-act="leave"]');
-  const s = await file.state();
-  await file.play(s, { type: 'move', path: bestMove(s) });
-  ok('the single file plays from disk');
+  for (const mode of MODES) {
+    const file = await Phone.open(browser, pathToFileURL(resolve('dist/artifact/index.html')).href, 390, 844, 'file');
+    await file.tap(`.mode[data-mode="${mode}"]`);
+    await file.tap('.card', 0);
+    await file.page.waitForTimeout(100);
+    await file.tap('[data-act="leave"]');
+    const s = await file.state();
+    if (mode === 'hand') await file.play(s, { type: 'play', kind: choose(s) });
+    else await file.watch(s, true);
+  }
+  ok('the single file plays both modes from disk');
 
   assert.deepEqual(problems, []);
   console.log(`smoke passed · screenshots in ${SHOTS}`);

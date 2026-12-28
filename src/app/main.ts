@@ -1,15 +1,15 @@
 import { CHARM_BY_ID, PAIRS, PER_WATCH, SPIRITS, WATCHES, isLeader, matesOf } from '../content';
 import {
-  CHARM_PRICE, LEAVE_COINS, MAX_CHARMS, MIN_PATH, ORB_POINTS, amountOf, createGame, hasBridge, longestPaths, priceNow, rerollCost,
-  scoreChain, scoreMove, scorePath, step, stepsTaken,
-  type Action, type Breakdown, type CharmState, type Fire, type GameEvent, type GameState,
+  CHARM_PRICE, LEAVE_COINS, ORB_POINTS, amountOf, createGame, isFixed, isFull, priceNow, reach, rerollCost,
+  scoreGroup, scorePlay, step,
+  type Action, type Box, type Breakdown, type CharmState, type Fire, type GameEvent, type GameState, type Kind, type Mode,
 } from '../core';
 import { Sound, buzz } from './audio';
-import { BoardView } from './board';
-import { CharmRow, miniOrb, slipFace } from './charms';
+import { CharmBox, miniOrb, slipFace } from './charms';
 import { button, h } from './dom';
 import { Clock, Sparks, countUp, punch, shake, tierOf } from './fx';
 import { MUTED, ROOSTER, SPEAKER } from './icons';
+import { Strings, beat, pop } from './orbs';
 import { Stage, progress } from './stage';
 import { S } from './strings';
 import { because, example, targetOf } from './why';
@@ -18,7 +18,7 @@ import './style.css';
 declare global {
   interface Window {
     /** For automated checks and the console. */
-    __chain?: unknown;
+    __soto?: unknown;
   }
 }
 
@@ -38,8 +38,12 @@ class App {
   /** The offered charm waiting for a slot to be given up. */
   private wanted: number | null = null;
   private outgoing: number | null = null;
-  /** The last move with the state it was made in, for looking it up afterwards. */
-  private last: { state: GameState; b: Breakdown } | null = null;
+  /** The luck picked from the hand, waiting for the second tap. */
+  private chosen: Kind | null = null;
+  /** The charm picked in the box, waiting for a cell to go to. */
+  private picked: number | null = null;
+  /** The moves against the latest spirit, for looking them up afterwards. */
+  private log: { state: GameState; b: Breakdown }[] = [];
   /** Charms that have fired this night; the first time gets a longer beat. */
   private met = new Set<string>();
   /** Pairs already cheered this night. */
@@ -47,7 +51,7 @@ class App {
 
   private readonly root = document.querySelector<HTMLElement>('#app')!;
   private readonly world = h('div.world');
-  /** Everything above the board. */
+  /** Everything above the orbs. */
   private readonly upper = h('div.upper');
   private readonly hud = h('div.hud');
   private readonly stage = new Stage();
@@ -56,8 +60,6 @@ class App {
   private readonly resultBox = h('button.box.result', { type: 'button', onclick: () => this.showBreakdown() }, h('small', null, S.result), h('b'));
   private readonly score = h('div.score', null, this.pointsBox, h('span.sign', null, '×'), this.multBox, h('span.sign', null, '='), this.resultBox);
   private readonly note = h('div.note', { 'aria-live': 'polite' });
-  /** The luck of the move before, which some charms look at. */
-  private readonly prev = h('div.prev');
   private readonly recall = button('recall', '', () => this.showBreakdown());
   private readonly lower = h('div.lower');
   private readonly panel = h('div.panel', { hidden: true });
@@ -68,31 +70,22 @@ class App {
   private readonly sparks = new Sparks(this.canvas);
   private readonly muteButton = button('icon', null, () => this.toggleMute(), { 'aria-label': S.mute, svg: SPEAKER });
   private readonly coins = h('span.coins', { 'aria-label': S.coins }, h('i.coin'), h('b'));
-  private readonly board = new BoardView({
-    begin: () => {
-      if (this.clock || this.state.status !== 'play') return false;
-      this.board.hint([]);
-      return true;
-    },
-    change: (path, grew) => {
-      if (grew) this.sound.link(path.length);
-      else this.sound.unlink(path.length);
-      this.previewPath(path);
-    },
-    release: (path) => {
-      if (path.length >= MIN_PATH) void this.dispatch({ type: 'move', path });
-      else this.previewPath([]);
-    },
+  private readonly orbs = new Strings({
+    tap: (kind) => this.tapKind(kind),
+    start: () => void this.watch(),
   });
-  private readonly row = new CharmRow({
-    canDrag: () => !this.clock,
-    tap: (slot) => this.tapSlip(slot),
-    order: (from, to) => void this.dispatch({ type: 'order', from, to }),
+  private readonly charms = new CharmBox({
+    canDrag: () => !this.clock && !this.running && !isFixed(this.state),
+    tap: (slot) => this.tapCell(slot),
+    swap: (from, to) => void this.dispatch({ type: 'swap', from, to }),
+    over: (from) => this.choose(null, this.state.box[from]),
   });
+  /** Whether the groups of `watch` are going out one after another. */
+  private running = false;
 
   constructor() {
-    this.lower.append(this.board.el, this.panel);
-    this.upper.append(this.hud, this.stage.el, this.score, this.row.el, h('div.noteline', null, this.prev, this.note, this.recall));
+    this.lower.append(this.orbs.el, this.panel);
+    this.upper.append(this.hud, this.stage.el, this.score, this.charms.el, h('div.noteline', null, this.note, this.recall));
     this.world.append(this.upper, this.lower);
     this.root.append(this.world, this.combo, this.big, this.canvas, this.overlay);
 
@@ -107,19 +100,13 @@ class App {
     for (const type of ['contextmenu', 'selectstart', 'dragstart']) document.addEventListener(type, (e) => e.preventDefault());
     // iOS ignores touch-action in some webviews.
     document.addEventListener('touchmove', (e) => e.cancelable && !(e.target as Element).closest('.scroll') && e.preventDefault(), { passive: false });
-    new ResizeObserver(() => this.layout()).observe(this.lower);
     new ResizeObserver(() => this.sparks.resize()).observe(this.canvas);
-    this.layout();
     this.render();
     this.showStart();
   }
 
   get busy(): boolean {
-    return this.clock !== null;
-  }
-
-  private layout(): void {
-    this.board.layout(this.lower.clientWidth, this.lower.clientHeight);
+    return this.clock !== null || this.running;
   }
 
   /** Draws the whole state with nothing in motion. */
@@ -134,33 +121,18 @@ class App {
     this.coins.lastElementChild!.textContent = String(state.coins);
     this.stage.show(state);
     this.stage.gate.classList.toggle('open', state.status === 'lost');
-    this.row.show(state.charms);
-    this.row.preview(null);
+    this.charms.show(state.box);
     this.world.classList.toggle('stalling', state.status === 'stall');
-    this.layout();
-    this.board.bridges = hasBridge(state.charms);
-    this.board.show(state.board);
-    this.board.hint(state.moves === 0 && state.status === 'play' ? this.firstPath() : []);
-    this.showPrev(state);
-    this.recall.textContent = this.last ? S.explain.recall(this.last.b.total) : '';
+    this.world.dataset.mode = state.mode;
+    const last = this.log.at(-1);
+    this.recall.textContent = last ? S.explain.recall(last.b.total) : '';
     this.renderPanel();
-    this.previewPath([]);
+    this.choose(null);
   }
 
-  /** A short path that makes the first charm fire. */
-  private firstPath(): number[] {
-    const paths = longestPaths(this.state.board, hasBridge(this.state.charms)).flatMap((p) => (p.length >= MIN_PATH ? [p.slice(0, 4)] : []));
-    const worth = (p: number[]): number => scoreMove(this.state, p)?.total ?? 0;
-    return paths.sort((a, b) => worth(b) - worth(a))[0] ?? [];
-  }
-
-  private showPrev(state: GameState): void {
-    this.prev.replaceChildren(h('small', null, S.prev), state.prevKind === null ? h('i.mini', { 'data-kind': 'none' }) : miniOrb(state.prevKind));
-  }
-
-  private start(seed: number): void {
-    this.state = createGame(seed);
-    this.last = null;
+  private start(seed: number, mode: Mode): void {
+    this.state = createGame(seed, mode);
+    this.log = [];
     this.met.clear();
     this.wanted = this.outgoing = null;
     this.overlay.hidden = true;
@@ -190,55 +162,89 @@ class App {
     this.note.replaceChildren(text);
   }
 
-  private previewPath(path: number[]): void {
-    const { state } = this;
-    // The slips answer from the first orb on; the total counts from the third.
-    const b = path.length ? scorePath(state, path) : null;
-    this.row.preview(b);
-    this.prev.classList.toggle('same', b !== null && b.kind === state.prevKind);
-    this.score.classList.toggle('live', path.length > 0);
-    this.score.classList.toggle('past', path.length === 0);
-    if (!b) {
-      this.stage.preview(null);
-      const { last } = this;
-      this.setScore(last?.b.points ?? 0, last?.b.mult ?? 1, last?.b.total ?? 0);
-      this.score.classList.toggle('told', last !== null);
-      this.say(state.status !== 'play' ? '' : state.moves < 2 ? S.hintDraw : state.charms.length === 2 || state.charms.length === 3 ? S.hintOrder : '');
+  // ---- Choosing ----
+
+  private tapKind(kind: Kind): void {
+    if (this.busy || this.state.status !== 'play') return;
+    if (this.chosen === kind) {
+      void this.dispatch({ type: 'play', kind });
       return;
     }
-    const enough = path.length >= MIN_PATH;
-    this.setScore(b.points, b.mult, enough ? b.total : 0);
+    this.sound.link(this.state.hand.filter((k) => k === kind).length + 2);
+    this.choose(kind);
+  }
+
+  /** Looks at one luck of the hand (or none): what every slip would do, and what comes out of it. */
+  private choose(kind: Kind | null, held?: CharmState | null): void {
+    const { state } = this;
+    this.chosen = kind;
+    this.pick(null);
+    const b = kind === null ? null : scorePlay(state, kind);
+    if (state.status !== 'stall') this.orbs.show(state, kind);
+    this.charms.preview(b);
+    this.orbs.prev.classList.toggle('same', b !== null && b.kind === state.prevKind);
+    this.score.classList.toggle('live', b !== null);
+    this.score.classList.toggle('past', b === null);
+    this.score.classList.toggle('told', b === null && this.log.length > 0);
+    if (!b) {
+      const last = this.log.at(-1)?.b;
+      this.stage.preview(null);
+      this.setScore(last?.points ?? 0, last?.mult ?? 1, last?.total ?? 0);
+      const filled = state.box.filter(Boolean).length;
+      if (held) this.say(CHARM_BY_ID[held.id]!.text(amountOf(held)));
+      else this.say(state.status !== 'play' ? '' : state.mode === 'hand' && state.moves < 2 ? S.hintPlay : filled > 1 && filled < 5 ? S.hintOrder : '');
+      return;
+    }
+    this.setScore(b.points, b.mult, b.total);
     const left = Math.max(0, state.left - b.total);
-    this.stage.preview(enough ? left : null);
+    this.stage.preview(left);
     const what = `${S.linking(b.count, S.kinds[b.kind]!)} · `;
-    if (!enough) this.say(what + S.needMore(MIN_PATH - path.length));
-    else if (left === 0) this.say(what + S.willBanish, 'good');
+    if (left === 0) this.say(what + S.willBanish, 'good');
     else if (state.steps === 1) this.say(what + S.willLose, 'bad');
     else this.say(what + S.willLeave(left));
   }
 
-  // ---- Charm row ----
+  // ---- Charm box ----
 
-  private tapSlip(slot: number): void {
-    if (this.clock) return;
-    this.sound.tap();
-    if (this.wanted === null) this.showInfo(slot);
-    else {
+  private pick(slot: number | null): void {
+    this.picked = slot;
+    this.charms.mark('picked', slot === null ? [] : [slot]);
+    const charm = slot === null ? null : this.state.box[slot];
+    this.charms.light(charm?.id ?? null, slot ?? 0);
+  }
+
+  private tapCell(slot: number): void {
+    const { state, picked } = this;
+    if (this.clock || this.running) return;
+    const charm = state.box[slot];
+    if (this.wanted !== null) {
+      if (!charm) return;
+      this.sound.tap();
       this.outgoing = slot;
       this.renderPanel();
+      return;
     }
+    if (picked !== null && picked !== slot) {
+      void this.dispatch({ type: 'swap', from: picked, to: slot });
+      return;
+    }
+    if (!charm) return;
+    this.sound.tap();
+    if (picked === slot) {
+      this.showInfo(slot);
+      return;
+    }
+    this.choose(null, charm);
+    this.pick(slot);
+    this.note.replaceChildren(h('span', null, CHARM_BY_ID[charm.id]!.text(amountOf(charm))), h('small', null, S.hintMove));
   }
 
   /** The tap sheet: the slip, its sentence, an example, and how its number came about. */
   private showInfo(slot: number): void {
-    const { charms, coins } = this.state;
-    const charm = charms[slot]!;
+    const { box, coins } = this.state;
+    const charm = box[slot]!;
     const def = CHARM_BY_ID[charm.id]!;
     const amount = amountOf(charm);
-    const shift = (by: number): void => {
-      void this.dispatch({ type: 'order', from: slot, to: slot + by });
-      this.showInfo(slot + by);
-    };
     const part = (label: string, value: number): HTMLElement => h('li', null, h('span', null, label), h('b', null, S.amount(def.op, value)));
     const sums = def.op !== 'again' && def.op !== 'bridge';
     this.open(
@@ -257,28 +263,31 @@ class App {
           )
         : null,
       def.grow ? h('p', null, S.grows(def.grow)) : null,
-      h(
-        'div.buttons',
-        null,
-        button('btn', `◀ ${S.moveLeft}`, () => shift(-1), { disabled: slot === 0 }),
-        button('btn', `${S.moveRight} ▶`, () => shift(1), { disabled: slot === charms.length - 1 }),
-      ),
       button('btn.main', S.close, () => (this.overlay.hidden = true)),
     );
   }
 
-  /** The last move, one line per step with the running numbers. */
-  private showBreakdown(): void {
-    if (this.clock || !this.last) return;
+  /** A move against the latest spirit, one line per firing with the running numbers. */
+  private showBreakdown(at = this.log.length - 1): void {
+    const entry = this.log[at];
+    if (this.busy || !entry) return;
     this.sound.tap();
-    const { b, state } = this.last;
-    const { charms } = state;
+    const { b, state } = entry;
+    const { box } = state;
     const running = (points: number, mult: number, changed: string): HTMLElement =>
       h('span.run', null, h(`b.p${changed === 'points' ? '.new' : ''}`, null, S.number(points)), ' × ', h(`b.m${changed === 'mult' || changed === 'times' ? '.new' : ''}`, null, S.number(mult)));
-    const quiet = b.misses.flatMap((m, slot) => (m ? [h('li', null, h('b', null, CHARM_BY_ID[charms[slot]!.id]!.name), ` ${S.miss(m).replace('\n', ' ')}`)] : []));
+    const quiet = b.misses.flatMap((m, slot) => (m ? [h('li', null, h('b', null, CHARM_BY_ID[box[slot]!.id]!.name), ` ${S.miss(m).replace('\n', ' ')}`)] : []));
     this.open(
       'explain',
       h('h1', null, S.explain.title),
+      this.log.length > 1 &&
+        h(
+          'div.pager',
+          null,
+          button('icon', '◀', () => this.showBreakdown(at - 1), { disabled: !at, 'aria-label': S.explain.earlier }),
+          h('span', null, `${S.explain.step(at + 1, this.log.length)} · ${S.linking(b.count, S.kinds[b.kind]!)}`),
+          button('icon', '▶', () => this.showBreakdown(at + 1), { disabled: at === this.log.length - 1, 'aria-label': S.explain.later }),
+        ),
       h(
         'ol.steps-list.scroll',
         null,
@@ -287,7 +296,7 @@ class App {
           h(
             `li${f.via === null ? '' : '.via'}`,
             { 'data-op': f.op },
-            h('span.what', null, h('b', null, CHARM_BY_ID[charms[f.slot]!.id]!.name), h('span', null, because(f, b, charms))),
+            h('span.what', null, h('b', null, CHARM_BY_ID[box[f.slot]!.id]!.name), h('span', null, because(f, b, box))),
             running(f.points, f.mult, f.op),
           ),
         ),
@@ -304,15 +313,15 @@ class App {
     const { state } = this;
     const { stall } = state;
     this.panel.hidden = !stall;
-    this.board.el.classList.toggle('away', !!stall);
-    this.row.el.classList.toggle('choosing', this.wanted !== null);
-    this.row.mark('out', this.outgoing === null ? [] : [this.outgoing]);
+    this.orbs.el.hidden = !!stall;
+    this.charms.el.classList.toggle('choosing', this.wanted !== null);
+    this.charms.mark('out', this.outgoing === null ? [] : [this.outgoing]);
     if (!stall) return;
     const wanted = this.wanted === null ? null : CHARM_BY_ID[stall.offer[this.wanted]!]!;
     const price = priceNow(state);
     const cards = stall.offer.map((id, index) => (id ? this.card(id, index, price) : h('div.card.sold', null, S.stall.taken)));
     const cost = rerollCost(state);
-    const outName = this.outgoing === null ? null : CHARM_BY_ID[state.charms[this.outgoing]!.id]!.name;
+    const outName = this.outgoing === null ? null : CHARM_BY_ID[state.box[this.outgoing]!.id]!.name;
     const title = wanted
       ? S.stall.replace(wanted.name)
       : state.moves === 0 && stall.free
@@ -322,7 +331,9 @@ class App {
           : stall.offer.some(Boolean)
             ? S.stall.more(CHARM_PRICE)
             : S.stall.empty;
-    this.panel.replaceChildren(
+    this.panel.replaceChildren(...[
+      state.mode === 'watch' &&
+        h('div.plan', { 'aria-label': S.watch.next }, h('small', null, S.watch.next), ...state.plan.map((g) => h('span', null, miniOrb(g.kind), String(g.count)))),
       h('h2', null, title),
       h('div.cards', null, ...cards),
       wanted
@@ -330,53 +341,50 @@ class App {
             'div.buttons',
             null,
             button('btn', S.stall.back, () => ((this.wanted = this.outgoing = null), this.say(''), this.renderPanel())),
-            outName && button('btn.main', S.stall.confirm(outName, wanted.name), () => void this.dispatch({ type: 'take', index: this.wanted!, replace: this.outgoing! })),
+            outName && button('btn.main', S.stall.confirm(outName, wanted.name), () => void this.dispatch({ type: 'take', index: this.wanted!, slot: this.outgoing! })),
           )
         : h(
             'div.buttons',
             null,
             button('btn', S.stall.reroll(cost), () => void this.dispatch({ type: 'reroll' }), { disabled: state.coins < cost, 'data-act': 'reroll' }),
-            button(stall.free ? 'btn' : 'btn.main', stall.free ? S.stall.leaveFree(LEAVE_COINS) : S.stall.leave, () => void this.dispatch({ type: 'leave' }), { 'data-act': 'leave' }),
+            button(stall.free ? 'btn' : 'btn.main', stall.free ? S.stall.leaveFree(LEAVE_COINS) : state.mode === 'watch' ? S.watch.ready : S.stall.leave, () => void this.dispatch({ type: 'leave' }), { 'data-act': 'leave' }),
           ),
-    );
+    ].filter((el) => el !== false));
     if (this.outgoing !== null) {
-      const out = state.charms[this.outgoing]!;
+      const out = state.box[this.outgoing]!;
       this.say(CHARM_BY_ID[out.id]!.text(amountOf(out)));
     }
   }
 
   /** What the last move would score with the current row, and at best with this charm added to it. */
   private impact(charm: CharmState): [from: number, to: number, reorder: boolean] | null {
-    if (!this.last) return null;
-    const { state, b } = this.last;
-    const { charms } = this.state;
+    const last = this.log.at(-1);
+    if (!last) return null;
+    const { state, b } = last;
+    const { box } = this.state;
     // As grown as they were in that move, so that the first number is the one the player saw.
-    const then = (c: CharmState): CharmState => ({ ...c, value: state.charms.find((old) => old.id === c.id)?.value ?? 0 });
-    const total = (row: CharmState[]): number => scoreChain({ ...state, taken: stepsTaken(state), charms: row.map(then) }, b.kind, b.count, b.health).total;
-    const slot = charms.findIndex((c) => c.id === charm.id);
-    const rows =
-      slot >= 0
-        ? [charms.map((c, i) => (i === slot ? charm : c))]
-        : charms.length < MAX_CHARMS
-          ? [...charms, null].map((_, i) => charms.toSpliced(i, 0, charm))
-          : charms.map((_, i) => charms.toSpliced(i, 1, charm)).filter((_, i) => this.outgoing === null || this.outgoing === i);
-    const totals = rows.map(total);
+    const then = (c: CharmState | null): CharmState | null => c && { ...c, value: state.box.find((old) => old?.id === c.id)?.value ?? 0 };
+    const total = (tried: Box): number => scoreGroup({ ...state, box: tried.map(then) }, b).total;
+    const slot = box.findIndex((c) => c?.id === charm.id);
+    const cells =
+      slot >= 0 ? [slot] : isFull(this.state) ? box.flatMap((_, i) => (this.outgoing === null || this.outgoing === i ? [i] : [])) : box.flatMap((c, i) => (c ? [] : [i]));
+    const totals = cells.map((cell) => total(box.map((c, i) => (i === cell ? charm : c))));
     const best = Math.max(...totals);
-    // A new slip goes to the right end; the best place may be elsewhere.
-    return [total(charms), best, totals[totals.length - 1]! < best];
+    // A new slip goes to the first empty cell; the best place may be elsewhere.
+    return [total(box), best, totals[0]! < best];
   }
 
   private card(id: string, index: number, price: number): HTMLElement {
-    const { charms, coins } = this.state;
+    const { box, coins } = this.state;
     const def = CHARM_BY_ID[id]!;
-    const owned = charms.find((c) => c.id === id);
+    const owned = box.find((c) => c?.id === id);
     const charm: CharmState = owned ? { ...owned, level: owned.level + 1 } : { id, level: 1, value: 0 };
     const amount = amountOf(charm);
-    const mates = matesOf(id).filter((mate) => charms.some((c) => c.id === mate));
+    const mates = matesOf(id).filter((mate) => box.some((c) => c?.id === mate));
     const why = owned
       ? S.stall.upgrade(S.amount(def.op, amountOf(owned)), S.amount(def.op, amount))
       : mates.length
-        ? S.stall.mates(mates.slice(0, 2).map((m) => CHARM_BY_ID[m]!.name))
+        ? S.stall.mates(mates.slice(0, this.state.mode === 'watch' ? 1 : 2).map((m) => CHARM_BY_ID[m]!.name))
         : null;
     const change = this.impact(charm);
     const state = this.wanted === null ? '' : this.wanted === index ? '.wanted' : '.dim';
@@ -385,8 +393,8 @@ class App {
       { type: 'button', 'data-index': index, onclick: () => this.takeCard(index) },
       slipFace(charm),
       h('span.text', null, S.split(def.text(amount)), def.grow ? h('i', null, S.grows(def.grow)) : null),
-      h('span.example', null, S.split(example(id, amount, coins))),
-      change && h(`span.impact${change[1] > change[0] ? '.up' : ''}`, null, change[1] > change[0] ? S.stall.impact(...change) : S.stall.noImpact),
+      // What it would have done to the last move says more than a made-up example, when it does anything.
+      change && change[1] > change[0] ? h('span.impact.up', null, S.stall.impact(...change)) : h('span.example', null, S.split(example(id, amount, coins))),
       h('span.why', why ? null : { hidden: true }, why),
       h('span.price', null, price ? S.stall.price(price) : S.stall.freeTag),
     );
@@ -394,9 +402,9 @@ class App {
 
   private takeCard(index: number): void {
     if (this.clock) return;
-    const { charms, stall } = this.state;
+    const { box, stall } = this.state;
     const id = stall!.offer[index]!;
-    if (charms.length < MAX_CHARMS || charms.some((c) => c.id === id) || this.state.coins < priceNow(this.state)) {
+    if (!isFull(this.state) || box.some((c) => c?.id === id) || this.state.coins < priceNow(this.state)) {
       this.wanted = this.outgoing = null;
       void this.dispatch({ type: 'take', index });
     } else {
@@ -409,6 +417,15 @@ class App {
 
   // ---- Actions ----
 
+  /** Sends the groups of `watch` out one after another until the spirit is gone. */
+  private async watch(): Promise<void> {
+    if (this.busy) return;
+    this.running = true;
+    this.sound.pick();
+    while (this.state.status === 'play') await this.dispatch({ type: 'next' });
+    this.running = false;
+  }
+
   async dispatch(action: Action): Promise<void> {
     if (this.clock) return;
     const before = this.state;
@@ -417,9 +434,8 @@ class App {
       this.say(S.errors[error], 'bad');
       return;
     }
-    if (action.type === 'move') {
+    if (action.type === 'play' || action.type === 'next') {
       const clock = (this.clock = new Clock());
-      this.board.hint([]);
       try {
         await this.resolve(clock, before, state, events);
       } finally {
@@ -427,7 +443,7 @@ class App {
         this.clock = null;
         this.root.classList.remove('resolving');
       }
-      // Orbs may still be falling, so only what changed is drawn again.
+      // Orbs may still be on their way, so only what changed is drawn again.
       this.settle(clock.skipped);
       return;
     }
@@ -441,24 +457,24 @@ class App {
       this.sound.pick();
       this.render();
       this.stage.spirit.animate([{ transform: 'translateX(-90px)', opacity: 0 }, { transform: 'none', opacity: 1 }], { duration: 340, easing: 'ease-out' });
-      this.board.show(state.board, state.board.map(() => 6));
-      if (find(events, 'shuffled')) this.say(S.shuffled);
       return;
     }
 
     const took = find(events, 'took');
     const from = action.type === 'take' ? this.centre(this.panel.querySelector(`[data-index="${action.index}"]`) ?? this.panel) : null;
-    this.row.show(state.charms);
+    this.charms.show(state.box);
     this.renderPanel();
+    if (state.status === 'play') this.choose(null);
+    else this.pick(null);
     if (took && from) {
-      const slip = this.row.at(took.slot);
+      const slip = this.charms.at(took.slot);
       const to = this.centre(slip);
       const color = PAPER;
       if (took.upgraded) {
         this.sound.upgrade();
         buzz([15, 30, 40]);
         punch(slip, 1.5, 420);
-        this.float(S.levelUp(CHARM_BY_ID[took.id]!.op, amountOf(before.charms[took.slot]!), amountOf(state.charms[took.slot]!)), slip, 'level', 1300);
+        this.float(S.levelUp(CHARM_BY_ID[took.id]!.op, amountOf(before.box[took.slot]!), amountOf(state.box[took.slot]!)), slip, 'level', 1300);
         this.sparks.burst(to.x, to.y, 46, color, 300, { paper: true, up: 90, size: 6, life: 0.9 });
       } else {
         this.sound.pick();
@@ -477,8 +493,13 @@ class App {
     const { state } = this;
     if (skipped) this.render();
     else {
-      this.previewPath([]);
       if (state.status === 'stall') this.render();
+      else if (state.mode === 'watch') this.choose(null);
+      else {
+        // Keeps the beads that are still sliding in.
+        this.score.classList.add('past', 'told');
+        this.say('');
+      }
     }
     if (state.status === 'lost') this.showLost();
     if (state.status === 'won') this.showWon();
@@ -523,29 +544,36 @@ class App {
 
   /** The heart of the game: one move, played out step by step. */
   private async resolve(clock: Clock, before: GameState, after: GameState, events: GameEvent[]): Promise<void> {
-    const { path, breakdown: b } = find(events, 'scored')!;
+    const { breakdown: b } = find(events, 'scored')!;
+    const fresh = this.log[0]?.state.spirit === before.spirit && this.log.at(-1)!.state.moves === before.moves - 1;
+    if (!fresh) this.log = [];
     const tier = tierOf(b.total);
     const { sound, stage } = this;
     this.root.classList.add('resolving');
     this.score.classList.remove('live', 'past');
-    this.row.preview(null);
+    this.pick(null);
+    this.charms.preview(null);
     this.stage.preview(null);
     this.say('');
+    if (before.mode === 'hand') this.orbs.show(before);
+    const beads = this.orbs.begin(before, b);
+    this.chosen = null;
     this.setScore(0, 1, 0);
     this.score.classList.add('counting');
 
-    // 1. Orbs light up along the path and pour their points in. They stay until the charms have looked at them.
-    for (let i = 0; i < path.length; i++) {
-      this.board.charge(path[i]!);
+    // 1. Orbs light up along their string and pour their points in. They stay until the charms have looked at them.
+    for (let i = 0; i < beads.length; i++) {
+      beads[i]!.classList.add('charged');
+      beat(beads[i]!, 1.3, 130);
       this.setNumber(this.pointsBox, (i + 1) * ORB_POINTS);
       punch(this.pointsBox, 1.08, 90);
       if (!clock.skipped) sound.pop(i);
-      await clock.wait(34);
+      await clock.wait(40);
     }
 
-    // 2. Charms fire left to right.
+    // 2. Charms fire in reading order.
     if (b.fires.length) await clock.wait(140);
-    await this.playFires(clock, before, path, b);
+    await this.playFires(clock, before, beads, b);
 
     // 3. The two numbers slam together.
     const slam: KeyframeAnimationOptions = { duration: 150, easing: 'cubic-bezier(.6,-0.4,.9,.6)' };
@@ -556,10 +584,10 @@ class App {
     this.combo.replaceChildren();
     this.label(this.pointsBox, S.points);
     this.label(this.multBox, S.mult);
-    for (const cell of path) {
-      const at = this.cellAt(cell);
-      this.board.pop(cell);
-      if (!clock.skipped) this.sparks.burst(at.x, at.y, 7, [ORB_COLORS[before.board[cell]!]!, '#fff'], 190, { up: 60 });
+    for (const el of beads) {
+      const at = this.centre(el);
+      pop(el);
+      if (!clock.skipped) this.sparks.burst(at.x, at.y, 7, [ORB_COLORS[Number(el.dataset.kind)]!, '#fff'], 190, { up: 60 });
     }
     if (!clock.skipped) {
       sound.slam(tier);
@@ -606,8 +634,7 @@ class App {
     big.classList.remove('on');
     big.getAnimations().forEach((a) => a.cancel());
     this.root.classList.remove('hush');
-    this.last = { state: before, b };
-    this.showPrev(after);
+    this.log.push({ state: before, b });
     this.say('');
 
     // 5. The hit.
@@ -617,7 +644,7 @@ class App {
     sound.hit(tier);
     buzz(tier >= 3 ? [40, 30, 80] : 12 + tier * 18);
     if (!clock.skipped) {
-      // The next path may start before the shaking ends, so the board only joins in when the spirit falls.
+      // The next tap may come before the shaking ends, so the orbs only join in when the spirit falls.
       shake(banished ? this.world : this.upper, [2, 5, 9, 14, 20][tier]!, 200 + tier * 90);
       this.sparks.burst(to.x, to.y, 10 + tier * 22, tier >= 2 ? ['#ffd35c', '#ff7a3c', '#fff', '#ef6b61'] : ['#fff', '#ffd35c'], 170 + tier * 90, { up: 40, size: 4 + tier });
       if (tier >= 2) this.flash(tier);
@@ -628,18 +655,16 @@ class App {
       if (!banished) this.float(`-${S.number(b.total)}`, stage.spirit, `damage t${tier}`, 700 + tier * 80);
     }
 
-    // New orbs drop in while the scene above plays on.
-    const refilled = find(events, 'refilled')!;
-    const shuffled = find(events, 'shuffled');
-    if (shuffled) {
-      this.board.shuffle(after.board);
-      this.say(S.shuffled);
-    } else this.board.show(after.board, refilled.falls);
-    this.row.mark('fired', []);
-    this.row.show(after.charms);
-    after.charms.forEach((c, slot) => {
-      const grown = c.value - before.charms[slot]!.value;
-      if (grown && !clock.skipped) this.float(S.grew(CHARM_BY_ID[c.id]!.op, amountOf(before.charms[slot]!), amountOf(c)), this.row.at(slot), 'grown', 1200);
+    // New orbs slide in while the scene above plays on.
+    if (!banished) {
+      if (after.mode === 'hand') this.orbs.refill(after, find(events, 'refilled')!.orbs);
+      else this.orbs.show(after);
+    }
+    this.charms.mark('fired', []);
+    this.charms.show(after.box);
+    after.box.forEach((c, slot) => {
+      const old = before.box[slot];
+      if (c && old && c.value !== old.value && !clock.skipped) this.float(S.grew(CHARM_BY_ID[c.id]!.op, amountOf(old), amountOf(c)), this.charms.at(slot), 'grown', 1200);
     });
 
     if (banished) {
@@ -656,7 +681,7 @@ class App {
       );
       if (!clock.skipped) {
         this.sparks.burst(to.x, to.y, leader ? 70 : 34, PAPER, leader ? 360 : 260, { paper: true, up: 130, size: 7, life: 1.1 });
-        const times = Math.floor(b.total / SPIRITS[before.spirit]!.luck);
+        const times = Math.floor(b.total / SPIRITS[before.spirit]!.luck[before.mode]);
         this.float(times >= 2 ? `${S.banished} ${S.over(times)}` : S.banished, stage.el, leader ? 'cheer leader' : 'cheer', 1000);
       }
       this.coins.lastElementChild!.textContent = String(after.coins);
@@ -671,14 +696,8 @@ class App {
         this.gateBreaks();
         await clock.wait(900);
       } else if (after.steps === 1) buzz([20, 40, 20]);
+      if (after.mode === 'watch') await clock.wait(320);
     }
-  }
-
-  private cellAt(cell: number): { x: number; y: number } {
-    const at = this.board.centre(cell);
-    const board = this.board.el.getBoundingClientRect();
-    const root = this.root.getBoundingClientRect();
-    return { x: at.x + board.left - root.left, y: at.y + board.top - root.top };
   }
 
   private label(box: HTMLElement, text: string): void {
@@ -686,32 +705,35 @@ class App {
   }
 
   /** The things on the screen that set a charm off, beating once; returns where they are and their colour. */
-  private sources(f: Fire, before: GameState, path: number[], ms: number): { at: { x: number; y: number }[]; color: string } {
-    if (f.via !== null) return { at: [this.centre(this.row.at(f.via))], color: '#8fe3cf' };
-    const orbs = (cells: number[], color: string) => {
-      cells.forEach((cell) => this.board.beat(cell, 1.3, ms));
-      return { at: cells.map((cell) => this.cellAt(cell)), color };
+  private sources(f: Fire, before: GameState, beads: HTMLElement[], ms: number): { at: { x: number; y: number }[]; color: string } {
+    if (f.via !== null) return { at: [this.centre(this.charms.at(f.via))], color: '#8fe3cf' };
+    const orbs = (els: HTMLElement[]) => {
+      els.forEach((el) => beat(el, 1.35, ms));
+      return { at: els.map((el) => this.centre(el)), color: ORB_COLORS[Number(els[0]?.dataset.kind ?? 0)]! };
     };
     const things = (els: Element[], color: string) => {
       els.forEach((el) => punch(el, 1.35, ms));
       return { at: els.map((el) => this.centre(el)), color };
     };
-    const { trigger } = CHARM_BY_ID[before.charms[f.slot]!.id]!;
-    const kind = before.board[path.find((c) => before.board[c] !== 3) ?? path[0]!]!;
+    const { trigger } = CHARM_BY_ID[before.box[f.slot]!.id]!;
+    const seen = (full: boolean): Element[] => reach(trigger, f.slot).filter((i) => Boolean(before.box[i]) === full).map((i) => this.charms.at(i));
     switch (trigger.on) {
       case 'orbs':
-      case 'luck':
+      case 'luck': return orbs(beads.filter((el) => el.dataset.kind === String(trigger.kind)));
       case 'every':
-      case 'length': return orbs(path, ORB_COLORS[kind]!);
-      case 'bridge': return orbs(path.filter((c) => before.board[c] === 3), ORB_COLORS[3]!);
-      case 'same': return things([this.prev], ORB_COLORS[kind]!);
+      case 'count': return orbs(beads);
+      case 'bridge': return orbs(beads.filter((el) => el.dataset.kind === '3'));
+      case 'same': return things([this.orbs.prev], '#fff');
       case 'coins':
       case 'rich': return things([this.coins], '#ffc94d');
       case 'last': return things([this.stage.gate], '#ff8d7f');
       case 'steps': return things(this.stage.stepsTaken(), '#e9ecf4');
-      case 'left': return things(before.charms.slice(0, f.slot).map((_, i) => this.row.at(i)), '#ffe09a');
+      case 'above':
+      case 'touch':
+      case 'line': return things(seen(true), '#ffe09a');
+      case 'gaps': return things(seen(false), '#cdd3e3');
       case 'right':
-      case 'first': return { at: [], color: '' };
+      case 'below': return { at: [], color: '' };
     }
   }
 
@@ -729,33 +751,33 @@ class App {
   }
 
   /** Plays each firing as source → slip → box, with its arithmetic in words. */
-  private async playFires(clock: Clock, before: GameState, path: number[], b: Breakdown): Promise<void> {
-    const { charms } = before;
+  private async playFires(clock: Clock, before: GameState, beads: HTMLElement[], b: Breakdown): Promise<void> {
+    const { box: slips } = before;
     let quick = 0;
     for (let i = 0; i < b.fires.length; i++) {
       const f = b.fires[i]!;
       if (clock.skipped) {
         this.setNumber(this.pointsBox, f.points);
         this.setNumber(this.multBox, f.mult);
-        this.met.add(charms[f.slot]!.id);
+        this.met.add(slips[f.slot]!.id);
         continue;
       }
-      const slip = this.row.at(f.slot);
-      const { id } = charms[f.slot]!;
+      const slip = this.charms.at(f.slot);
+      const { id } = slips[f.slot]!;
       // The first time a charm fires in a night there is time to read why; after that it goes faster and faster.
       const isNew = f.via === null && !this.met.has(id);
       this.met.add(id);
-      const beat = isNew ? 850 : Math.max(250, 430 - quick++ * 26);
+      const beat = isNew ? 800 : Math.max(190, 380 - quick++ * 30);
       this.note.className = `note cause${f.via === null ? '' : ' via'}`;
       this.note.dataset.op = f.op;
-      this.note.replaceChildren(because(f, b, charms));
+      this.note.replaceChildren(because(f, b, slips));
 
       // Source → slip.
       const gather = beat * 0.36;
-      this.row.mark('source', f.via === null ? [] : [f.via]);
-      this.row.mark('fired', [f.slot]);
+      this.charms.mark('source', f.via === null ? [] : [f.via]);
+      this.charms.mark('fired', [f.slot]);
       slip.classList.toggle('repeat', f.via !== null || f.op === 'again');
-      const { at, color } = this.sources(f, before, path, gather);
+      const { at, color } = this.sources(f, before, beads, gather);
       this.stream(at, this.centre(slip), color, gather, f.via === null ? '' : '.arrow');
       await clock.wait(gather);
       if (clock.skipped) {
@@ -774,7 +796,7 @@ class App {
       // Slip → box, or slip → the slip it makes go again.
       const flight = Math.min(320, beat * 0.38);
       if (f.op === 'again') {
-        const target = this.row.at(targetOf(f.slot, charms));
+        const target = this.charms.at(targetOf(f.slot, slips));
         this.stream([this.centre(slip)], this.centre(target), '#8fe3cf', flight, '.arrow');
         await clock.wait(flight);
         if (!clock.skipped) punch(target, 1.15, 200);
@@ -817,13 +839,13 @@ class App {
       await clock.wait(beat - gather - flight);
     }
     if (b.fires.length) await clock.wait(110);
-    this.row.mark('source', []);
+    this.charms.mark('source', []);
     if (!clock.skipped) this.cheerPair(b);
   }
 
   /** The first time in a night that two charms made for each other fire in one move, their pair is called out. */
   private cheerPair(b: Breakdown): void {
-    const fired = new Set(b.fires.map((f) => this.state.charms[f.slot]!.id));
+    const fired = new Set(b.fires.map((f) => this.state.box[f.slot]!.id));
     const pair = PAIRS.find((ids) => !this.cheered.has(ids.join()) && ids.every((id) => fired.has(id)));
     if (!pair) return;
     this.cheered.add(pair.join());
@@ -853,33 +875,46 @@ class App {
     this.sound.tap();
   }
 
-  private open(cls: string, ...children: (Node | string | null)[]): void {
+  private open(cls: string, ...children: (Node | string | null | false)[]): void {
     this.overlay.className = `overlay ${cls}`;
     this.overlay.replaceChildren(h('div.sheet', null, ...children));
     this.overlay.hidden = false;
   }
 
-  private how(): HTMLElement {
-    return h('ol.how', null, ...S.how.map((line) => h('li', null, line)));
+  private how(lines: string[]): HTMLElement {
+    return h('ol.how', null, ...lines.map((line) => h('li', null, line)));
+  }
+
+  private modeCard(mode: Mode, seed: number): HTMLElement {
+    const { name, line } = S.modes[mode];
+    return h('button.btn.mode', { type: 'button', 'data-mode': mode, onclick: () => this.restart(seed, mode) }, h('b', null, name), h('span', null, line));
   }
 
   private showStart(): void {
+    const { seed } = this.state;
     this.open(
       'start',
-      h('div.fan', null, ...['shield', 'tie', 'brink'].map((id) => slipFace({ id, level: 1, value: 0 }))),
+      h('div.fan', null, ...['shield', 'tie', 'shadow'].map((id) => slipFace({ id, level: 1, value: 0 }))),
       h('h1', null, S.title),
       h('p', null, S.subtitle),
-      this.how(),
-      button('btn.main', S.start, () => {
-        this.sound.pick();
-        this.start(this.state.seed);
-      }),
+      this.how(S.how.both),
+      h('h2', null, S.pickMode),
+      this.modeCard('hand', seed),
+      this.modeCard('watch', seed),
     );
   }
 
   private showHelp(): void {
-    if (this.clock) return;
-    this.open('help', h('h1', null, S.howTitle), this.how(), button('btn.main', S.close, () => (this.overlay.hidden = true)));
+    if (this.busy) return;
+    const { mode } = this.state;
+    const other: Mode = mode === 'hand' ? 'watch' : 'hand';
+    this.open(
+      'help',
+      h('h1', null, S.modes[mode].name),
+      this.how([...S.how[mode], ...S.how.both]),
+      button('btn.main', S.close, () => (this.overlay.hidden = true)),
+      button('btn.switch', S.otherMode(S.modes[other].name), () => this.restart(newSeed(), other)),
+    );
   }
 
   private bestCard(): HTMLElement | null {
@@ -891,22 +926,22 @@ class App {
   }
 
   private finalRow(): HTMLElement | null {
-    const { charms } = this.state;
-    return charms.length ? h('div.finalrow', { 'aria-label': S.finalRow }, ...charms.map((c) => slipFace(c))) : null;
+    const { box } = this.state;
+    return box.some(Boolean) ? h('div.finalbox', { 'aria-label': S.finalRow }, ...box.map((c) => (c ? slipFace(c) : h('div.slot')))) : null;
   }
 
   private showLost(): void {
-    const { spirit, left, seed } = this.state;
+    const { spirit, left, seed, mode } = this.state;
     this.open(
       'lost',
       h('h1', null, S.lostTitle),
       h('p', null, S.lostText(WATCHES[Math.floor(spirit / PER_WATCH)]!, spirit + 1, SPIRITS[spirit]!.name)),
       h('p.left', null, S.lostLeft(left)),
-      h('div.bar.end', { style: `--left:${left / SPIRITS[spirit]!.luck}` }, h('i.fill')),
+      h('div.bar.end', { style: `--left:${left / SPIRITS[spirit]!.luck[mode]}` }, h('i.fill')),
       this.bestCard(),
       this.finalRow(),
-      button('btn.main', S.newNight, () => this.restart(newSeed())),
-      button('btn', S.sameNight, () => this.restart(seed)),
+      button('btn.main', S.newNight, () => this.restart(newSeed(), this.state.mode)),
+      button('btn', S.sameNight, () => this.restart(seed, mode)),
     );
   }
 
@@ -920,28 +955,28 @@ class App {
       h('p', null, S.wonText),
       this.bestCard(),
       this.finalRow(),
-      button('btn.main', S.newNight, () => this.restart(newSeed())),
+      button('btn.main', S.newNight, () => this.restart(newSeed(), this.state.mode)),
     );
     const { clientWidth: w } = this.root;
     for (let i = 0; i < 5; i++) setTimeout(() => this.sparks.burst(w * (0.1 + 0.2 * i), 130 + (i % 2) * 60, 26, PAPER, 260, { paper: true, up: 120, size: 7, life: 1.6 }), i * 160);
   }
 
-  private restart(seed: number): void {
+  private restart(seed: number, mode: Mode): void {
     this.sound.pick();
-    this.start(seed);
+    this.start(seed, mode);
   }
 
   /** Puts a prepared state on the page, for checks. */
   load(state: GameState): void {
     this.overlay.hidden = true;
     this.state = state;
-    this.last = null;
+    this.log = [];
     this.render();
   }
 }
 
 const app = new App();
-window.__chain = {
+window.__soto = {
   get state() {
     return app.state;
   },
