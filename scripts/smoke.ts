@@ -10,13 +10,13 @@ import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { LEVELS, pairName } from '../src/content';
 import { createGame, seeded, step, toBurn, type GameEvent, type GameState, type Kind } from '../src/core';
-import { board, owner, play, sender, solve } from './bot';
+import { board, CASUAL, casual, owner, play, sender, solve } from './bot';
 
 const { chromium } = createRequire(import.meta.url)('playwright');
 const SHOTS = process.env.SMOKE_SHOTS ?? mkdtempSync(join(tmpdir(), 'soto-smoke-'));
 mkdirSync(SHOTS, { recursive: true });
 const PAGE = pathToFileURL(resolve('dist/artifact/index.html')).href;
-const KEY = 'aekmagi-fire-3';
+const KEY = 'aekmagi-fire-4';
 const problems: string[] = [];
 const ok = (text: string) => console.log(`ok · ${text}`);
 const game = (id: number, options = {}) => createGame(LEVELS[id - 1]!, options);
@@ -30,6 +30,26 @@ const wise = (id: number): number[] => {
     if (p.won) return p.order;
   }
 };
+/** Of three hundred casual plays, the best won one by some measure of what its taps set off. */
+function showy(id: number, worth: (taps: GameEvent[][]) => number): number[] {
+  const b = board(LEVELS[id - 1]!);
+  let best: number[] = [];
+  let top = 0;
+  for (let seed = 1; seed <= 300; seed++) {
+    const p = play(b, casual(CASUAL.eager), seeded(seed));
+    if (!p.won) continue;
+    let s = game(id);
+    const n = worth(p.order.map((lane) => {
+      const r = step(s, { type: 'tap', lane });
+      s = r.state;
+      return r.events;
+    }));
+    if (n > top) [top, best] = [n, p.order];
+  }
+  assert(top, `level ${id} has such a play`);
+  return best;
+}
+const lit = (e: GameEvent[]) => e.filter((x) => x.type === 'ignite').length;
 /** A way to fill every slot. */
 function jam(id: number): number[] {
   const b = board(LEVELS[id - 1]!);
@@ -119,7 +139,7 @@ class Phone {
     if (toBurn(createGame(s.def))) assert.equal(await this.page.locator('.goal b').textContent(), String(toBurn(s) || '✓'), 'what still has to burn');
   }
   async fits(where: string): Promise<void> {
-    const bad: string[] = await this.page.evaluate(`[...document.querySelectorAll('.tag, .head, .next, .stuck, .go, .box, .pick, .icon, .goal, .luck, .entry, .panel h2, .panel p')].filter((el) => el.offsetParent).flatMap((el) => {
+    const bad: string[] = await this.page.evaluate(`[...document.querySelectorAll('.note, .skip, .tag, .head, .next, .stuck, .go, .box, .pick, .icon, .goal, .luck, .entry, .panel h2, .panel p')].filter((el) => el.offsetParent).flatMap((el) => {
       const r = el.getBoundingClientRect();
       return r.top < -1 || r.left < -1 || r.bottom > innerHeight + 1 || r.right > innerWidth + 1 || el.scrollWidth > el.clientWidth + 6 && el.clientWidth ? [el.className + ' ' + el.textContent] : [];
     })`);
@@ -184,13 +204,29 @@ for (const [width, height] of [[390, 844], [360, 640]] as const) {
   {
     await phone.start(4);
     await phone.fits('level 4');
+    assert.equal(await phone.page.locator('.note:not([hidden])').count(), 1, 'what the goal means');
     await phone.shot('04-level4');
     let s = game(4);
-    for (const lane of wise(4)) {
+    let first = true;
+    // One where a plain fire comes first and a pair later.
+    const plan = showy(4, (taps) => {
+      const pair = taps.findIndex((e) => pairsOf(e).length);
+      const plain = taps.findIndex((e) => lit(e));
+      return pair > plain && plain >= 0 ? 1 : 0;
+    });
+    let seen = false;
+    for (const lane of plan) {
       const { state: next, events } = step(s, { type: 'tap', lane });
       const [pair] = pairsOf(events);
       if (!pair) {
         s = (await phone.play(s, [lane], 0)).state;
+        assert.equal(await phone.page.locator('.note:not([hidden])').count(), 0, 'said once');
+        if (first && events.some((e) => e.type === 'ignite')) {
+          first = false;
+          await phone.page.waitForSelector('.skip:not([hidden])');
+          await phone.wait(250);
+          await phone.shot('04-skip-hint');
+        }
         await phone.idle();
         continue;
       }
@@ -241,6 +277,7 @@ for (const [width, height] of [[390, 844], [360, 640]] as const) {
       await phone.page.waitForSelector('.line.recap');
       const hurried = Date.now() - t;
       assert(hurried < again, 'a tap on the house hurries it along');
+      assert.equal(await phone.page.locator('.skip:not([hidden]), .note:not([hidden])').count(), 0, 'neither line comes back');
       await phone.settled(next);
       ok(`${width}: the second time ${again} ms, hurried ${hurried} ms`);
 
@@ -252,9 +289,11 @@ for (const [width, height] of [[390, 844], [360, 640]] as const) {
       const known: string[] = await phone.page.locator('.entry:not(.dark) b').allTextContents();
       assert(known.includes(pairName(pair)));
       await phone.shot('08-notebook');
+      seen = true;
       ok(`${width}: the notebook shows ${known.join(', ')} and ${10 - known.length} shadows`);
       break;
     }
+    assert(seen, 'a pair was shown');
   }
 
   // Lanes stay open during a chain: the engine is ahead, the page catches up.
@@ -263,9 +302,13 @@ for (const [width, height] of [[390, 844], [360, 640]] as const) {
   await phone.page.waitForSelector('.panel .go');
   ok(`${width}: level 3 won, tapping on through its fire`);
 
+  await phone.start(6);
+  await phone.fits('level 6');
+  await phone.shot('09-level6');
+
   // The richest chain of level 12, filmed.
   {
-    const order = wise(12);
+    const order = showy(12, (taps) => Math.max(...taps.map((e) => lit(e) + pairsOf(e).length)));
     let s = game(12);
     let best = { n: 0, at: 0 };
     order.forEach((lane, i) => {
@@ -401,11 +444,13 @@ for (const [width, height] of [[390, 844], [360, 640]] as const) {
 
 // A save from the version before: the first three levels are still the same, the fourth starts.
 const old = await Phone.open(browser, 390, 844);
-await old.page.evaluate(`localStorage.clear(); localStorage.setItem('aekmagi-fire-2', JSON.stringify({ level: 9, taps: [0, 1], mode: 'off', cleared: [1, 2, 3, 4, 5, 6, 7, 8], losses: {}, sound: true, card: false }))`);
+await old.page.evaluate(`localStorage.clear(); localStorage.setItem('aekmagi-fire-3', JSON.stringify({ level: 9, taps: [0, 1], cleared: [1, 2, 3, 4, 5, 6, 7, 8], losses: {}, seen: { '02': 1 }, sound: true, card: false }))`);
 await old.reload();
 await old.wait(500);
 assert.deepEqual(await old.state(), game(4));
-ok('an old save moves over');
+await old.tap('[aria-label="설정"]');
+assert.deepEqual(await old.page.locator('.entry:not(.dark) b').allTextContents(), ['꽃편지'], 'and so does the notebook');
+ok('an old save moves over, notebook included');
 
 // A host that forbids storage.
 const sealed = await Phone.open(browser, 390, 844, `Object.defineProperty(window, 'localStorage', { get() { throw new Error('denied'); } })`);

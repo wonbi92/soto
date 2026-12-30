@@ -30,7 +30,23 @@ export const sender: Pick = (b, p, moves, rng) => {
 };
 
 /**
- * The way the owner plays: parks at most two, reads the lanes `depth` taps ahead of the one at hand, wants fire where talismans are short.
+ * Somebody who does not work anything out: sees which heads have something to do, and never asks what a tap would lead to.
+ * Sends one of those, now the one with the most open tags, now any. With fewer than two waiting, `park` is the chance of holding
+ * a buried colour instead. A third is only parked when nothing else can move.
+ */
+export const casual = (park: number): Pick => (b, p, moves, rng) => {
+  const kind = (l: number) => b.head(p, l)!.kind;
+  const open = moves.filter((l) => b.reaches(p, kind(l)));
+  const buried = moves.filter((l) => !open.includes(l));
+  if (!open.length || (buried.length && p.held.length < 2 && rng(100) < park * 100)) return buried[rng(buried.length)]!;
+  if (rng(2)) return open[rng(open.length)]!;
+  return open.reduce((a, l) => (b.open(p, kind(l)) > b.open(p, kind(a)) ? l : a));
+};
+/** From hardly ever parking to parking most of the time. The middle one is what levels are tuned to. */
+export const CASUAL = { shy: 0.15, middle: 0.35, eager: 0.65 } as const;
+
+/**
+ * Somebody who works it out, much better than a person can: parks at most two, reads the lanes `depth` taps ahead of the one at hand, wants fire where talismans are short.
  * `wobble` is how far a judgement may be off, so that repeated plays differ.
  */
 export const owner = (depth: number, wobble = 4): Pick => (b, p, moves, rng) => {
@@ -54,6 +70,32 @@ export const owner = (depth: number, wobble = 4): Pick => (b, p, moves, rng) => 
   }
   return pick;
 };
+
+/** Answers whether a position can still be won, and remembers. Null when it cannot be settled within the limit. */
+export function winnable(b: Board, limit = 3_000_000): (p: Pos) => boolean | null {
+  const memo = new Map<string, boolean>();
+  const go = (p: Pos): boolean | null => {
+    if (p.status) return p.status === 1;
+    const key = b.key(p);
+    const known = memo.get(key);
+    if (known !== undefined) return known;
+    if (memo.size > limit) return null;
+    const next = b.moves(p).map((l) => b.tap(p, l)).sort((x, y) => b.short(x) - b.short(y) || x.held.length - y.held.length);
+    let unsure = false;
+    for (const q of next) {
+      const won = go(q);
+      if (won) {
+        memo.set(key, true);
+        return true;
+      }
+      if (won === null) unsure = true;
+    }
+    if (unsure) return null;
+    memo.set(key, false);
+    return false;
+  };
+  return go;
+}
 
 export interface Search { order: number[] | null; states: number; done: boolean }
 /** Looks through every order of taps for a win with at most `pairs` fires passed on and `parked` talismans waiting at once. */

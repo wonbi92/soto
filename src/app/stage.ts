@@ -89,6 +89,11 @@ export class Stage {
     return this.queue.length > 0;
   }
 
+  /** A chain is on screen right now, at its own pace. */
+  get chaining(): boolean {
+    return this.root.classList.contains('ablaze') && this.clock >= this.hurryTo;
+  }
+
   private at(when: number, run: () => void): void {
     let i = this.queue.length;
     while (i > 0 && this.queue[i - 1]!.at > when) i--;

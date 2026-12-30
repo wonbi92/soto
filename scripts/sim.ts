@@ -1,7 +1,8 @@
 /** `npm run sim [plays]`: what every level asks for, how the ways of playing fare on it, and which pairs of lucks fire. */
 import { LEVELS, PAIR_NAMES } from '../src/content';
-import { createGame, roomsOf, seeded, step, toBurn } from '../src/core';
-import { anyOrder, board, fewestPairs, owner, play, solve } from './bot';
+import { createGame, roomsOf, seeded, shortage, step, toBurn } from '../src/core';
+import { anyOrder, board, casual, CASUAL, fewestPairs, play } from './bot';
+import type { Board } from './fast';
 import { average, measure } from './measure';
 
 const plays = Number(process.argv[2] ?? 1000);
@@ -20,38 +21,62 @@ for (const l of LEVELS) {
   line([l.id, `${s.cols}×${l.rows.length}`, new Set(roomsOf(l).filter((r) => r >= 0)).size, new Set(units.map((u) => u.kind)).size, tags, units.length, share, toBurn(s), by.map((n, k) => (n ? `${'연재공건액'[k]}${n}` : '')).filter(Boolean).join(' ') || '-', s.lanes.map((x) => x.length).join('+')]);
 }
 
-console.log(`\nWins (${plays} plays for the quick ones)`);
-head(['level', 'random', 'just sending', 'owner looks 2 ahead', '3 ahead', '5 ahead', 'after first pair, sending (owner start)', '(random start)', 'fewest pairs', 'parks ≤2']);
+/** While all three lanes still have something, how many of the heads can do something at once. */
+function useful(b: Board): number {
+  let sum = 0;
+  let n = 0;
+  for (let i = 0; i < 200; i++) {
+    let p = b.start;
+    for (const lane of play(b, casual(CASUAL.middle), seeded(i + 1)).order) {
+      const heads = b.moves(p);
+      if (heads.length === 3) {
+        n++;
+        sum += heads.filter((l) => b.reaches(p, b.head(p, l)!.kind)).length;
+      }
+      p = b.tap(p, lane);
+    }
+  }
+  return sum / n;
+}
+
+console.log(`\nWins (${plays} plays)`);
+head(['level', 'casual shy', 'casual middle', 'casual eager', 'random', 'just sending', 'after first pair, sending', 'works out 3 ahead', 'taps that keep it winnable', 'tightest tap of a play', 'tightest ever', 'lost this many taps early', 'fewest pairs']);
 const rows = LEVELS.map((l) => ({ l, m: measure(l, plays), b: board(l) }));
 for (const { l, m, b } of rows) {
-  const after = ({ plays: p, tried }: typeof m.after) => `${pct(average(p).win)} of ${p.length}/${tried}`;
-  line([l.id, pct(m.random.win), pct(m.sender.win), pct(m.owner2.win), pct(m.owner3.win), pct(m.owner5.win), after(m.after), after(m.afterRandom), fewestPairs(b) ?? '?', solve(b, { parked: 2 }).order ? 'wins' : 'NO']);
+  const { slack: k } = m;
+  line([l.id, pct(m.shy.win), pct(m.middle.win), pct(m.eager.win), pct(m.random.win), pct(m.sender.win), `${pct(average(m.after.plays).win)} of ${m.after.plays.length}/${m.after.tried}`, pct(m.owner.win), pct(k.mean) + (k.settled ? '' : '?'), pct(k.tightest), pct(k.least), k.early, fewestPairs(b) ?? '?']);
 }
 for (const l of LEVELS.slice(0, 3)) {
   const x = anyOrder(board(l));
   console.log(`level ${l.id}: ${x.losable ? 'CAN BE LOST' : 'any order wins'}, at least ${x.minFires} fires`);
 }
 
-console.log('\nPer play: taps, fires, pairs, tags burned');
-head(['level', 'random', 'owner 3 ahead', 'owner 5 ahead', 'to burn / burned by owner 5']);
-for (const { l, m } of rows) {
-  const f = (r: typeof m.random) => `${r.taps.toFixed(1)} · ${r.fires.toFixed(1)} · ${r.pairs.toFixed(1)} · ${r.burnt.toFixed(0)}`;
-  line([l.id, f(m.random), f(m.owner3), f(m.owner5), l.id > 3 ? (toBurn(createGame(l)) / m.owner5.burnt).toFixed(2) : '-']);
+console.log('\nPer play of the middle casual bot');
+head(['level', 'taps', 'fires', 'pairs', 'burned', 'to burn / burned', 'losses with full slots', 'heads with something to do']);
+for (const { l, m, b } of rows) line([l.id, m.middle.taps.toFixed(1), m.middle.fires.toFixed(1), m.middle.pairs.toFixed(1), m.middle.burnt.toFixed(0), l.id > 3 ? (toBurn(createGame(l)) / m.middle.burnt).toFixed(2) : '-', pct(m.middle.win < 1 ? m.middle.full / (1 - m.middle.win) : 0), useful(b).toFixed(2)]);
+
+console.log('\nWhere the shortage is: tags of short colours / tags, room by room');
+for (const l of LEVELS.slice(3)) {
+  const short = shortage(createGame(l));
+  const room = roomsOf(l);
+  const cells = l.rows.join('');
+  const all = [...new Set(room.filter((r) => r >= 0))].map((r) => [...cells].filter((_, c) => room[c] === r));
+  console.log(`level ${l.id}: ${all.map((x) => `${x.filter((k) => short[Number(k)]).length}/${x.length}`).join('  ')}`);
 }
 
-console.log('\nPairs per owner play (3 ahead)');
+console.log('\nPairs per play of the middle casual bot');
 head(['pair', ...LEVELS.map((l) => String(l.id))]);
 const count = new Map<string, number[]>();
 for (const { l, b } of rows)
-  for (let i = 0; i < 40; i++) {
+  for (let i = 0; i < 200; i++) {
     let s = createGame(l);
-    for (const lane of play(b, owner(2), seeded(i + 1)).order) {
+    for (const lane of play(b, casual(CASUAL.middle), seeded(i + 1)).order) {
       const r = step(s, { type: 'tap', lane });
       for (const e of r.events)
         if (e.type === 'ignite' && e.shapes.length > 1) {
           const key = [...e.shapes].sort().join('');
           const row = count.get(key) ?? count.set(key, LEVELS.map(() => 0)).get(key)!;
-          row[l.id - 1]! += 1 / 40;
+          row[l.id - 1]! += 1 / 200;
         }
       s = r.state;
     }

@@ -3,8 +3,8 @@
  * What was chosen is frozen in src/content/levels.ts; nothing is generated while playing.
  */
 import { neighbours, seeded, type LevelDef } from '../src/core';
-import { board, fewestPairs, owner, random, sender, solve } from './bot';
-import { afterFirst, average, many } from './measure';
+import { board, casual, CASUAL, fewestPairs, random, sender, solve } from './bot';
+import { afterFirst, average, many, slack } from './measure';
 
 const TWO = ['..ooo#ooo..', 'o.ooo#ooo.o', 'ooooo#ooooo', '.oooo#oooo.', '.oooo#oooo.', '.oooo#oooo.', '.oooo#oooo.', '.oooo#oooo.', '.oooo#oooo.'];
 const STOREYS = ['..ooooooo..', 'o.ooooooo.o', 'ooooooooooo', '.ooooooooo.', '.#########.', '.ooooooooo.', '.ooooooooo.', '.ooooooooo.', '.ooooooooo.'];
@@ -20,30 +20,23 @@ interface Plan {
   mask: string[];
   kinds: number[];
   units: [number, number];
-  /** At most this share of wins for random play, and for careless play after the first pair. */
-  random: number;
-  after: number;
-  /** The fewest pairs of any winning line. */
-  pairs: number;
-  /** Wanted wins of the owner-style bot at look-ahead 1, 2 and 4: [from, to]. */
-  near: [number, number];
-  mid: [number, number];
-  far: [number, number];
+  /** Wanted wins of the middle casual bot, and of random play. */
+  casual: number;
+  random: [number, number];
+  /** At least this share of taps should keep the level winnable. */
+  slack: number;
 }
-const EASY = { random: 0.3, after: 0.45, pairs: 1, near: [0.8, 1], mid: [0.95, 1], far: [1, 1] } as const;
-const REAL = { random: 0.1, after: 0.25, pairs: 2, near: [0.3, 0.8], mid: [0.7, 1], far: [0.95, 1] } as const;
-const HARD = { random: 0.03, after: 0.12, pairs: 3, near: [0, 0.3], mid: [0.15, 0.6], far: [0.75, 1] } as const;
-const plan = (mask: string[], kinds: number[], units: [number, number], of: object): Plan => ({ mask, kinds, units, ...of }) as Plan;
+const plan = (mask: string[], kinds: number[], units: [number, number], casual: number, random: [number, number], slack: number): Plan => ({ mask, kinds, units, casual, random, slack });
 const PLANS: Record<number, Plan> = {
-  4: plan(TWO, [2, 0, 1], [9, 12], EASY),
-  5: plan(STOREYS, [3, 2, 4], [9, 12], EASY),
-  6: plan(THREE, [1, 0, 3, 2], [11, 14], { ...EASY, after: 0.3 }),
-  7: plan(FOUR, [4, 1, 2, 0], [12, 16], REAL),
-  8: plan(HALL, [2, 3, 1, 4], [12, 16], REAL),
-  9: plan(LAYERS, [0, 4, 3, 1], [13, 17], REAL),
-  10: plan(DEEP, [2, 0, 1, 4], [15, 20], HARD),
-  11: plan(PILLARS, [3, 1, 0, 2], [15, 20], HARD),
-  12: plan(SIX, [0, 1, 2, 3, 4], [16, 21], HARD),
+  4: plan(TWO, [2, 0, 1], [9, 13], 0.91, [0.38, 0.58], 0.82),
+  5: plan(STOREYS, [3, 2, 4], [9, 13], 0.87, [0.37, 0.57], 0.82),
+  6: plan(THREE, [1, 0, 3, 2], [10, 14], 0.81, [0.28, 0.43], 0.78),
+  7: plan(FOUR, [4, 1, 2, 0], [12, 17], 0.75, [0.18, 0.29], 0.7),
+  8: plan(HALL, [2, 3, 1, 4], [12, 17], 0.7, [0.15, 0.27], 0.68),
+  9: plan(LAYERS, [0, 4, 3, 1], [13, 18], 0.64, [0.13, 0.25], 0.67),
+  10: plan(DEEP, [2, 0, 1, 4], [14, 20], 0.56, [0.07, 0.14], 0.6),
+  11: plan(PILLARS, [3, 1, 0, 2], [15, 20], 0.51, [0.06, 0.14], 0.58),
+  12: plan(SIX, [0, 1, 2, 3, 4], [16, 21], 0.45, [0.05, 0.13], 0.57),
 };
 
 const id = Number(process.argv[2]);
@@ -56,6 +49,8 @@ const cells = [...p.mask.join('')];
 
 /** Patches of tags at the same depth in the same room; each has one colour, or two halves with one each. */
 const patches: number[][] = [];
+const roomOf: number[] = [];
+let roomCount = 0;
 {
   const room = cells.map(() => -1);
   let rooms = 0;
@@ -67,6 +62,7 @@ const patches: number[][] = [];
       for (const m of neighbours(at, cols, cells.length)) if (cells[m] === 'o' && room[m] === -1) (room[m] = rooms), todo.push(m);
     rooms++;
   });
+  roomCount = rooms;
   const depth: number[] = cells.map((ch) => (ch === '.' ? 0 : -1));
   for (let k = 1, more = true; more; k++) {
     const ring = cells.flatMap((ch, c) => {
@@ -79,6 +75,7 @@ const patches: number[][] = [];
     for (let r = 0; r < rooms; r++) {
       const own = ring.filter((c) => room[c] === r);
       if (!own.length) continue;
+      const had = patches.length;
       if (own.length < 6 || rnd(3) === 0) patches.push(own);
       else {
         // Split where the ring is halfway, going down or across.
@@ -86,6 +83,8 @@ const patches: number[][] = [];
         own.sort((a, b) => (down ? a - b : (a % cols) - (b % cols) || a - b));
         patches.push(own.slice(0, own.length >> 1), own.slice(own.length >> 1));
       }
+      while (roomOf.length < patches.length) roomOf.push(r);
+      if (patches.length === had) throw new Error('empty patch');
     }
   }
 }
@@ -104,7 +103,7 @@ const valid = (d: Draft): boolean => {
   const all = d.lanes.flat();
   return (
     p.kinds.every((k) => st[k]! >= 5 && sh[k]! >= 3 && sh[k]! <= st[k]!) && all.length >= p.units[0] && all.length <= p.units[1] &&
-    all.every((u) => u.share >= 2 && u.share <= 9) && d.lanes.every((l) => l.length >= 3 && l.length <= 7)
+    all.every((u) => u.share >= 2 && u.share <= 10) && d.lanes.every((l) => l.length >= 3 && l.length <= 7)
   );
 };
 
@@ -142,41 +141,49 @@ const off = (x: number, [a, b]: readonly [number, number]) => Math.max(0, a - x,
 const tags = cells.filter((c) => c === 'o').length;
 interface Judged { cost: number; note: string }
 const HOPELESS: Judged = { cost: Infinity, note: '' };
+const MIDDLE = casual(CASUAL.middle);
 /** Cheap tests first; gives up as soon as it is worse than `worst`. */
 function judge(d: Draft, worst: number): Judged {
-  const def = toDef(d);
-  const b = board(def);
+  const b = board(toDef(d));
   const goal = b.short(b.start);
   const missing = standing(d).map((n, k) => n - shares(d)[k]!);
-  // A few colours that are clearly short, not a little of everything.
-  let cost = off(goal / tags, [0.24, 0.5]) * 40 + missing.filter((n) => n > 0 && n < 4).length * 0.5 + Math.max(0, missing.filter((n) => n > 0).length - (id < 7 ? 2 : 3)) * 0.8;
+  // A little of several colours, and in every room a good part of the tags is of a colour that is short: any fire there helps.
+  let cost = missing.reduce((n, m) => n + Math.max(0, m - 7), 0) * 0.3 + Math.max(0, 2 - missing.filter((m) => m > 0).length) * 2;
+  for (let r = 0; r < roomCount; r++) {
+    let all = 0;
+    let short = 0;
+    patches.forEach((own, i) => {
+      if (roomOf[i] !== r) return;
+      all += own.length;
+      if (missing[d.colour[i]!]! > 0) short += own.length;
+    });
+    cost += Math.max(0, 0.45 - short / all) * 4;
+  }
   if (cost > worst) return HOPELESS;
-  const r = average(many(b, random, 80));
-  const s = average(many(b, sender, 80));
-  cost += off(r.win, [0, p.random]) * 30 + s.win * 40;
+  const c = average(many(b, MIDDLE, 60));
+  cost += off(c.win, [p.casual - 0.02, p.casual + 0.02]) * 40 + off(goal / Math.max(1, c.burnt), [0.36, 0.5]) * 25;
   if (cost > worst) return HOPELESS;
-  const near = average(many(b, owner(1), 24));
-  cost += off(near.win, p.near) * 12;
+  const r = average(many(b, random, 100));
+  const s = average(many(b, sender, 100));
+  cost += off(r.win, p.random) * 25 + off(s.win, [0, 0.3 * p.casual]) * 15;
   if (cost > worst) return HOPELESS;
-  const plays = many(b, owner(2), 24);
-  const mid = average(plays);
-  cost += off(mid.win, p.mid) * 14;
-  if (cost > worst) return HOPELESS;
-  const late = afterFirst(b, owner(2), 40);
+  // Closer now, so with more plays.
+  const more = average(many(b, MIDDLE, 400));
+  const wild = average(many(b, random, 600));
+  cost += off(wild.win, p.random) * 25;
+  const late = afterFirst(b, MIDDLE, 150);
   const after = late.plays.length ? average(late.plays).win : 1;
-  const early = afterFirst(b, random, 150);
-  const afterR = early.plays.length ? average(early.plays).win : 1;
-  cost += off(after, [0, p.after]) * 25 + off(afterR, [0, p.after]) * 10 + Math.max(0, 8 - late.plays.length) * 0.3;
+  cost += off(more.win, [p.casual - 0.02, p.casual + 0.02]) * 40 + off(after, [0, p.casual - 0.12]) * (id > 5 ? 12 : 2);
+  // Pairs should be common without anybody planning them, and the number to burn worth a look.
+  cost += Math.max(0, 0.45 - late.plays.length / 150) * 6 + Math.max(0, 7 + id / 3 - goal) * 0.2;
   if (cost > worst) return HOPELESS;
-  const deep = many(b, owner(4), id < 7 ? 6 : 10);
-  const far = average(deep);
-  cost += off(far.win, p.far) * 25;
-  const won = [...deep, ...plays].filter((x) => x.won);
-  const best = won.length ? average(won) : null;
-  if (best) cost += off(goal / best.burnt, [0.5, 0.67]) * 15 + (Math.max(0, p.pairs + 0.6 - best.pairs) * 1.5 + Math.max(0, ...won.map((x) => p.pairs - x.pairs))) * (id < 6 ? 3 : 1);
-  else cost += 20;
+  const free = slack(b, MIDDLE, 30, 60_000);
+  if (!free.settled) return HOPELESS;
+  cost += off(free.mean, [p.slack, 1]) * 40;
+  // Playing on for long after it is already lost is no fun.
+  cost += off(free.early, [0, 5]) * 0.25;
   const f = (x: number) => x.toFixed(2);
-  return { cost, note: `goal ${goal}/${tags} | random ${f(r.win)} sender ${f(s.win)} | owner ${f(near.win)} ${f(mid.win)} ${f(far.win)} | after ${f(after)} (${late.plays.length}/40) random ${f(afterR)} (${early.plays.length}/150) | burnt ${best?.burnt.toFixed(0)} pairs ${best?.pairs.toFixed(1)} full ${f(near.full)} units ${d.lanes.flat().length}` };
+  return { cost, note: `goal ${goal}/${tags} ${missing} | casual ${f(more.win)} burns ${more.burnt.toFixed(0)} | random ${f(wild.win)} sender ${f(s.win)} after ${f(after)} (${late.plays.length}/150) | slack ${f(free.mean)} tightest ${f(free.tightest)} early ${free.early} | units ${d.lanes.flat().length}` };
 }
 
 let nearest = { cost: Infinity, note: '', def: null as LevelDef | null };
@@ -194,11 +201,9 @@ while (Date.now() < until && !(kept && kept.cost < 0.05)) {
     else stale++;
     if (j.cost <= now.cost + slack) (d = next), (now = j);
     if (now.cost < nearest.cost) nearest = { ...now, def: toDef(d) };
-    if (now.cost < 1.2 && now.cost < (kept?.cost ?? Infinity) - 0.05) {
-      // The proof: no winning line with fewer pairs, and one that never parks more than two.
-      const b = board(toDef(d));
-      const fewer = solve(b, { pairs: p.pairs - 1, limit: 400_000 });
-      if (fewer.order || !fewer.done || !solve(b, { parked: 2, limit: 400_000 }).order) {
+    if (now.cost < 2 && now.cost < (kept?.cost ?? Infinity) - 0.05) {
+      const easy = solve(board(toDef(d)), { pairs: id < 10 ? 1 : 2, limit: 200_000 });
+      if (!easy.order) {
         now = { ...now, cost: now.cost + 1.5 };
         continue;
       }

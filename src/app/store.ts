@@ -16,16 +16,18 @@ export interface Save {
   best: Record<string, number>;
   /** How often a fire has been seen, by its lucks: `2` alone, `02` a pair. The pairs are the notebook. */
   seen: Record<string, number>;
+  /** What has been said once and is not said again. */
+  told: { goal?: boolean; skip?: boolean };
   sound: boolean;
   /** The house has been lit once, so the card is on the gate. */
   card: boolean;
 }
 
-const KEY = 'aekmagi-fire-3';
-/** Before fire was needed to win. The first three levels are still the same ones; from the fourth on they are new. */
-const OLD = ['aekmagi-fire-2', 'aekmagi-fire-1'];
+const KEY = 'aekmagi-fire-4';
+/** The first three levels have always been the same ones; from the fourth on they are new. The notebook began with the third version. */
+const OLD = ['aekmagi-fire-3', 'aekmagi-fire-2', 'aekmagi-fire-1'];
 const SAME = 3;
-export const fresh = (): Save => ({ level: 1, taps: [], slots: 4, gift: false, cleared: [], losses: {}, why: {}, rewound: {}, best: {}, seen: {}, sound: true, card: false });
+export const fresh = (): Save => ({ level: 1, taps: [], slots: 4, gift: false, cleared: [], losses: {}, why: {}, rewound: {}, best: {}, seen: {}, told: {}, sound: true, card: false });
 
 export function loadSave(): Save {
   try {
@@ -34,8 +36,8 @@ export function loadSave(): Save {
     for (const key of OLD) {
       const old = localStorage.getItem(key);
       if (!old) continue;
-      const { level = 1, cleared = [], sound = true } = JSON.parse(old) as Partial<Save>;
-      return { ...fresh(), level: Math.min(level, SAME + 1), cleared: cleared.filter((n) => n <= SAME), sound };
+      const { level = 1, cleared = [], seen = {}, sound = true } = JSON.parse(old) as Partial<Save>;
+      return { ...fresh(), level: Math.min(level, SAME + 1), cleared: cleared.filter((n) => n <= SAME), seen, sound };
     }
   } catch {
     // Not allowed here, or not ours.

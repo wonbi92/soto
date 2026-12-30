@@ -5,6 +5,8 @@ export const S = {
   strong: '센 액',
   strongNote: '한 번 태워서는 안 끝나요',
   goal: '불로 태울 액',
+  goalNote: '부적만으로는 모자라요. 기다리던 부적에 불이 붙으면 남은 액을 태워요',
+  skip: '집을 누르면 빨리 넘어가요',
   short: '부적이 모자란 액',
   enough: '이제 부적이 모자라지 않아요',
   fresh: '새 조합',

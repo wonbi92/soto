@@ -56,6 +56,12 @@ export class Board {
     for (const c of this.cellsOf[kind]!) if (p.tags[c] === kind && p.exposed[c]) return true;
     return false;
   }
+  /** How many tags of a colour lie open. */
+  open(p: Pos, kind: number): number {
+    let n = 0;
+    for (const c of this.cellsOf[kind]!) if (p.tags[c] === kind && p.exposed[c]) n++;
+    return n;
+  }
   short(p: Pos): number {
     let n = 0;
     for (let k = 0; k < 5; k++) n += Math.max(0, p.stand[k]! - p.share[k]!);

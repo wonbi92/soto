@@ -1,12 +1,17 @@
 import { describe, expect, it } from 'vitest';
 import { LEVELS, PAIR_NAMES, pairName, STRONG } from '../src/content';
 import { BEAM, burnCells, createGame, GIFT, lossOf, replay, roomsOf, saved, seeded, SHAPES, shortage, step, toBurn, type GameEvent, type GameState, type Kind, type LevelDef } from '../src/core';
-import { anyOrder, board, owner, play, random, sender, solve } from '../scripts/bot';
-import { afterFirst, average, many } from '../scripts/measure';
+import { anyOrder, board, casual, CASUAL, owner, play, random, sender, solve } from '../scripts/bot';
+import { average, many, slack } from '../scripts/measure';
 
 const isTag = (t: GameState['tags'][number]): t is Kind => t !== null && t !== BEAM;
 /** A good player's order of taps, one per level. */
-const good = LEVELS.map((l) => play(board(l), owner(l.id > 9 ? 4 : 2, 0), seeded(1)).order);
+const good = LEVELS.map((l) => {
+  for (let seed = 1; ; seed++) {
+    const p = play(board(l), owner(2, seed === 1 ? 0 : 4), seeded(seed));
+    if (p.won) return p.order;
+  }
+});
 const level = (rows: string[], lanes: string[]): LevelDef => ({ id: 0, rows, lanes });
 const game = (rows: string[], lanes: string[], options = {}) => createGame(level(rows, lanes), options);
 function taps(s: GameState, ...lanes: number[]): { state: GameState; events: GameEvent[] } {
@@ -345,7 +350,7 @@ describe('levels', () => {
       }
       if (l.id < 4) expect(toBurn(s)).toBe(0);
       else {
-        expect(toBurn(s) / tags.length, `level ${l.id}`).toBeGreaterThan(0.2);
+        expect(toBurn(s), `level ${l.id}`).toBeGreaterThan(4);
         expect(new Set(roomsOf(l).filter((r) => r >= 0)).size).toBeGreaterThan(1);
       }
       for (const lane of s.lanes) expect(lane.length).toBeLessThanOrEqual(7);
@@ -355,30 +360,37 @@ describe('levels', () => {
     for (const l of LEVELS.slice(0, 3)) expect(anyOrder(board(l)).losable, `level ${l.id}`).toBe(false);
     expect(anyOrder(board(LEVELS[2]!)).minFires).toBeGreaterThanOrEqual(1);
   });
-  it('every level can be won without help and without parking a third, but not with fewer pairs than it asks for', () => {
+  it('every level can be won without help, without parking a third and without needing many pairs', () => {
     for (const l of LEVELS) {
       const b = board(l);
       const found = solve(b, { parked: 2 }).order;
       expect(found, `level ${l.id}`).not.toBeNull();
       expect(replay(createGame(l), found!).status).toBe('won');
-      const least = l.id < 4 ? 0 : l.id < 7 ? 1 : l.id < 10 ? 2 : 3;
-      if (least) expect(solve(b, { pairs: least - 1 }), `level ${l.id}`).toMatchObject({ order: null, done: true });
+      expect(solve(b, { pairs: l.id < 10 ? 1 : 2 }).order, `level ${l.id}`).not.toBeNull();
     }
-  }, 120_000);
-  it('from level 4 on just sending never wins, and chance hardly ever', () => {
+  });
+  it('somebody who does not work anything out wins most early levels and about half of the last ones, and no level is a sudden step', () => {
+    const wins = LEVELS.map((l) => average(many(board(l), casual(CASUAL.middle), 1000)).win);
+    const goals: [number, number][] = [[1, 1], [1, 1], [1, 1], [0.85, 0.95], [0.85, 0.95], [0.75, 0.9], [0.6, 0.8], [0.6, 0.8], [0.6, 0.8], [0.4, 0.6], [0.4, 0.6], [0.4, 0.6]];
+    wins.forEach((w, i) => {
+      expect(w, `level ${i + 1}`).toBeGreaterThanOrEqual(goals[i]![0] - 0.02);
+      expect(w, `level ${i + 1}`).toBeLessThanOrEqual(goals[i]![1] + 0.02);
+      if (i) expect(Math.abs(w - wins[i - 1]!), `up to level ${i + 1}`).toBeLessThanOrEqual(0.16);
+    });
+  });
+  it('parking on purpose pays from level 4 on', () => {
     for (const l of LEVELS.slice(3)) {
       const b = board(l);
-      expect(average(many(b, sender, 300)).win, `level ${l.id}`).toBe(0);
-      expect(average(many(b, random, 300)).win, `level ${l.id}`).toBeLessThan(l.id < 7 ? 0.4 : l.id < 10 ? 0.15 : 0.05);
+      expect(average(many(b, sender, 1000)).win, `level ${l.id}`).toBeLessThan(0.6 * average(many(b, casual(CASUAL.middle), 1000)).win);
     }
   });
-  it('from level 6 on, one pair and then just sending usually loses', () => {
-    for (const l of LEVELS.slice(5)) {
-      const { plays } = afterFirst(board(l), owner(2), 60);
-      expect(plays.length, `level ${l.id}`).toBeGreaterThan(5);
-      expect(average(plays).win, `level ${l.id}`).toBeLessThan(0.4);
+  it('the order is not forced: most taps keep a level winnable', () => {
+    for (const l of LEVELS.slice(3)) {
+      const k = slack(board(l), casual(CASUAL.middle), 40);
+      expect(k.settled).toBe(true);
+      expect(k.mean, `level ${l.id}`).toBeGreaterThan(l.id < 6 ? 0.8 : l.id < 7 ? 0.75 : l.id < 10 ? 0.65 : 0.55);
     }
-  });
+  }, 60_000);
   it('ten pairs, ten names', () => {
     expect(Object.keys(PAIR_NAMES)).toHaveLength(10);
     expect(new Set(Object.values(PAIR_NAMES)).size).toBe(10);

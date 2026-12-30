@@ -4,7 +4,7 @@ import { createGame, lossOf, replay, saved, SLOTS, step, toBurn, type GameEvent,
 import { Sound } from './audio';
 import { button, h } from './dom';
 import { Fx } from './fx';
-import { FLAME, GEAR, KITE, MAGPIE, MUTED, pictogram, RESTART, SPEAKER } from './icons';
+import { FLAME, GEAR, HAND, KITE, MAGPIE, MUTED, pictogram, RESTART, SPEAKER } from './icons';
 import { Lanes } from './lanes';
 import { Stage } from './stage';
 import { fresh, loadSave, writeSave } from './store';
@@ -23,9 +23,14 @@ const panel = h('div.panel', { hidden: true });
 const sheet = h('div.sheet', { hidden: true });
 const hud = h('header.hud');
 const banner = h('div.banner', { hidden: true });
+/** The first level where talismans alone are not enough. */
+const FIRST_GOAL = 4;
+/** Said once, right under the goal. */
+const note = h('p.note', { hidden: true });
+const skip = h('div.skip', { hidden: true }, h('span', { svg: HAND }), S.skip);
 const kite = h('div.kite', { svg: KITE, hidden: true });
 const controls = h('div.controls', null, lanes.el, panel);
-root.append(h('div.world', null, hud, stage.scene, stage.strip.el, stage.gate, controls), stage.flash, kite, fx.el, banner, sheet);
+root.append(h('div.world', null, hud, stage.scene, stage.strip.el, stage.gate, controls), stage.flash, kite, fx.el, note, skip, banner, sheet);
 
 let save = loadSave();
 let state: GameState;
@@ -55,7 +60,12 @@ function open(level: number, resume = false): void {
   sheet.hidden = true;
   kite.hidden = true;
   controls.classList.remove('covered');
+  skip.hidden = true;
+  note.hidden = save.told.goal === true || state.taps.length > 0 || level !== FIRST_GOAL;
+  // The house makes room for it, and stays where it is once the line has gone.
+  stage.scene.classList.toggle('noted', !note.hidden);
   show(!state.taps.length);
+  note.textContent = S.goalNote;
   if (!state.taps.length && state.gift) announce(S.brought, null);
   else if (!state.taps.length && STRONG.has(level)) announce(S.strong, S.strongNote);
   if (state.status === 'lost') lost(false);
@@ -78,6 +88,10 @@ function tap(lane: number, from: DOMRect): void {
   const result = step(state, { type: 'tap', lane });
   if (result.error) return;
   state = result.state;
+  if (!note.hidden) {
+    note.hidden = true;
+    save.told.goal = true;
+  }
   const lit = result.events.filter((e) => e.type === 'ignite').length;
   fires = { n: fires.n + lit, best: Math.max(fires.best, lit) };
   if (state.status === 'won') {
@@ -93,8 +107,23 @@ function tap(lane: number, from: DOMRect): void {
     save.why[save.level] = lossOf(state);
   }
   lanes.show(state, lane, null);
+  if (lit && !save.told.skip) {
+    save.told.skip = true;
+    hintSkip();
+  }
   play(result.events, from);
   store();
+}
+
+/** While the first chain ever is playing: it need not be sat through. */
+function hintSkip(): void {
+  const wait = setInterval(() => {
+    if (stage.chaining) skip.hidden = false;
+    else if (!skip.hidden || !stage.busy) {
+      skip.hidden = true;
+      clearInterval(wait);
+    }
+  }, 60);
 }
 
 /** How often this fire has been seen before now. A pair seen once is in the notebook. */
