@@ -1,4 +1,3 @@
 export * from './types';
-export * from './grid';
-export * from './score';
+export * from './shape';
 export * from './engine';

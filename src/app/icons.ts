@@ -9,25 +9,16 @@ export const KIND_ICONS: readonly string[] = [
   svg('<path d="M12 2l9 3.200v6.300c0 5.300-4 9-9 10.500-5-1.500-9-5.200-9-10.500V5.200z"/>'),
 ];
 
+/** The gate and the wall it stands in. */
 export const GATE = svg(
-  '<path d="M2 22 40 6l38 16-3 7H5z" fill="#1d5f51"/><path d="M2 22 40 6l38 16-1.500 3.500H3.500z" fill="#57b8a2"/>' +
-    '<path d="M10 29h60v55H10z" fill="#174a40"/><path d="M8 29h9v55H8zM63 29h9v55h-9z" fill="#2c8a75"/>' +
-    '<g class="leaf left"><path d="M17 33h22.500v51H17z" fill="#2c8a75"/><circle cx="35" cy="58" r="2.600" fill="#f2bd3b"/></g>' +
-    '<g class="leaf right"><path d="M40.500 33H63v51H40.500z" fill="#2c8a75"/><circle cx="45" cy="58" r="2.600" fill="#f2bd3b"/></g>' +
-    '<path d="M24 38h9v15h-9zM47 38h9v15h-9z" fill="#f2bd3b"/><path d="M26.500 42h4M28.500 41v9M49.500 42h4M51.500 41v9" stroke="#a8241c" stroke-width="1.500"/>',
-  '0 0 80 84',
+  '<path d="M-99 26h598v34H-99z" fill="#39435f"/><path d="M-99 22h598v7H-99z" fill="#59637f"/><path d="M-99 40h598M-40 29v11M440 29v11M0 40v20M400 40v20M40 29v11M120 29v11M280 29v11M360 29v11M80 40v20M320 40v20" stroke="#2a3249" stroke-width="2"/>' +
+    '<path d="M138 20 200 1l62 19-6 6H144z" fill="#57b8a2"/><path d="M144 26h112v34H144z" fill="#174a40"/>' +
+    '<g class="leaf left"><path d="M154 29h45v31h-45z" fill="#2c8a75"/><circle cx="192" cy="45" r="3" fill="#f2bd3b"/></g><g class="leaf right"><path d="M201 29h45v31h-45z" fill="#2c8a75"/><circle cx="208" cy="45" r="3" fill="#f2bd3b"/></g>',
+  '0 0 400 60',
 );
-
-export const spiritSvg = (leader: boolean): string =>
-  svg(
-    (leader ? '<path d="M24 14c-3-9 3-13 8-13s11 4 8 13z" fill="#39435f"/>' : '') +
-      '<path class="skin" d="M32 8C17 8 9 20 9 35c0 12-3 18-6 23 6 1 10-1 13-4 2 5 6 8 10 9 2-2 4-4 6-7 2 3 4 5 6 7 4-1 8-4 10-9 3 3 7 5 13 4-3-5-6-11-6-23C55 20 47 8 32 8z"/>' +
-      (leader
-        ? '<path d="M17 24l11 5M47 24l-11 5" stroke="#1c2333" stroke-width="3.500" stroke-linecap="round"/><circle cx="23.500" cy="33" r="4" fill="#cf3a30"/><circle cx="40.500" cy="33" r="4" fill="#cf3a30"/>'
-        : '<ellipse cx="24" cy="30" rx="3.200" ry="5" fill="#1c2333"/><ellipse cx="40" cy="30" rx="3.200" ry="5" fill="#1c2333"/>') +
-      '<path class="mouth" d="M27 43q5 5 10 0" fill="none" stroke="#1c2333" stroke-width="3" stroke-linecap="round"/>',
-    '0 0 64 66',
-  );
+/** The little spirit on the charm pictures. */
+export const GHOST = svg('<path d="M32 6C17 6 9 18 9 33c0 12-3 18-6 23 6 1 10-1 13-4 2 5 6 8 10 9 2-2 4-4 6-7 2 3 4 5 6 7 4-1 8-4 10-9 3 3 7 5 13 4-3-5-6-11-6-23C55 18 47 6 32 6z" fill="#f1f3f9"/><ellipse cx="24" cy="29" rx="3.500" ry="5.500" fill="#1c2333"/><ellipse cx="40" cy="29" rx="3.500" ry="5.500" fill="#1c2333"/>', '0 0 64 64');
+export const HAND = svg('<path d="M9 11V4.500a1.700 1.700 0 0 1 3.400 0V10l5.200 1c1.500.3 2.400 1.500 2.200 3l-.8 5c-.3 1.800-1.500 3-3.300 3h-3.500c-1.200 0-2.200-.5-3-1.400L4.600 15.600c-.6-.8-.5-1.800.2-2.400.7-.6 1.700-.5 2.300.1L9 15z" fill="#fff" stroke="#1c2333" stroke-width="1.300"/>');
 
 export const SPEAKER = svg('<path d="M4 9v6h4l5 4.500v-15L8 9z"/><path d="M16 8.500a5 5 0 0 1 0 7M18.500 6a8.500 8.500 0 0 1 0 12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>');
 export const MUTED = svg('<path d="M4 9v6h4l5 4.500v-15L8 9z"/><path d="M16.500 9.500l5 5M21.500 9.500l-5 5" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>');
@@ -36,5 +27,3 @@ export const ROOSTER = svg(
     '<path d="M63 21c-3-7 1-12 5-11 1-5 8-5 9 0 5-2 9 3 6 9-5-3-14-3-20 2zM84 45c6 2 7 9 2 13-5-3-6-8-2-13z" fill="#cf3a30"/><circle cx="79" cy="31" r="3" fill="#1c2333"/><path d="M92 31l8 5-8 5z" fill="#ef8b2c"/><path d="M20 98h80" stroke="#2c8a75" stroke-width="7" stroke-linecap="round"/>',
   '0 0 120 120',
 );
-/** One tile of the spirit's path. */
-export const FOOT = svg('<ellipse cx="12" cy="6" rx="11" ry="5"/>', '0 0 24 12');

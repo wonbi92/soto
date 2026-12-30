@@ -1,5 +1,5 @@
 /** Independent random streams. Drawing from one never affects another. */
-export type StreamName = 'orb' | 'offer' | 'group';
+export type StreamName = 'patch' | 'unit' | 'lane' | 'offer';
 
 function mix(value: number): number {
   let h = value | 0;

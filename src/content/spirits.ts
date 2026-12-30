@@ -1,18 +1,43 @@
-import type { SpiritDef } from '../core/types';
+import type { Kind, SpiritDef, Unit } from '../core/types';
 
-export const WATCHES = ['초경', '이경', '삼경'];
-export const PER_WATCH = 3;
-export const isLeader = (spirit: number): boolean => spirit % PER_WATCH === PER_WATCH - 1;
+/** The guided first spirit is the same every night. */
+export const GUIDE = {
+  name: '꼬마 귀신',
+  pieces: ['.000.', '00400', '04440', '00400', '.000.'],
+  eyes: [[1, 1], [1, 3]] as [number, number][],
+  steps: 5,
+  lanes: [
+    [{ kind: 0, n: 9 }, { kind: 4, n: 5 }],
+    [{ kind: 4, n: 5 }, { kind: 0, n: 7 }],
+    [{ kind: 0, n: 7 }, { kind: 4, n: 5 }],
+  ] as { kind: Kind; n: number }[][] satisfies Unit[][],
+};
 
-/** The third spirit of each watch is its leader. Tuned with `npm run sim`, separately for each mode. */
 export const SPIRITS: readonly SpiritDef[] = [
-  { name: '졸음귀', steps: 5, luck: { hand: 100, watch: 100 } },
-  { name: '신발귀', steps: 5, luck: { hand: 200, watch: 220 } },
-  { name: '어둑시니', steps: 6, luck: { hand: 550, watch: 600 } },
-  { name: '달걀귀', steps: 5, luck: { hand: 1600, watch: 1700 } },
-  { name: '바람귀', steps: 5, luck: { hand: 4500, watch: 5000 } },
-  { name: '그슨대', steps: 6, luck: { hand: 14000, watch: 15000 } },
-  { name: '물귀', steps: 5, luck: { hand: 40000, watch: 40000 } },
-  { name: '천둥귀', steps: 5, luck: { hand: 120000, watch: 110000 } },
-  { name: '두억시니', steps: 6, luck: { hand: 400000, watch: 350000 } },
+  {
+    name: '졸음귀', steps: 10, colours: 3, patch: 8, double: 0, numbers: [7, 10], units: 14, eyes: [[3, 3], [3, 5]],
+    shape: ['...###...', '..#####..', '.#######.', '.#######.', '.#######.', '#########', '#########', '#########', '#.##.##.#'],
+  },
+  {
+    name: '신발귀', steps: 9, colours: 4, patch: 8, double: 0, numbers: [8, 11], units: 15, eyes: [[4, 4], [4, 6]],
+    shape: ['....###....', '...#####...', '.#########.', '...#####...', '..#######..', '..#######..', '.#########.', '.#########.', '.#########.', '.#########.', '.#.##.##.#.'],
+  },
+  {
+    name: '어둑시니', steps: 8, colours: 4, patch: 8, double: 0, numbers: [7, 10], units: 16, eyes: [[4, 3], [4, 7]],
+    shape: ['..##...##..', '.####.####.', '.#########.', '###########', '###########', '###########', '###########', '###########', '.#########.', '.#########.', '..##...##..'],
+  },
+  {
+    name: '달걀귀', steps: 8, colours: 5, patch: 8, double: 5, numbers: [8, 11], units: 16, eyes: [[5, 4], [5, 6]],
+    shape: ['....###....', '...#####...', '..#######..', '..#######..', '.#########.', '.#########.', '.#########.', '###########', '###########', '###########', '###########', '.#########.', '..#######..'],
+  },
+  {
+    name: '그슨대', steps: 7, colours: 5, patch: 9, double: 6, numbers: [8, 11], units: 17, eyes: [[5, 4], [5, 8]],
+    shape: ['..##.....##..', '..###...###..', '...#######...', '..#########..', '.###########.', '.###########.', '.###########.', '#############', '#############', '#############', '.###########.', '..#########..', '...##...##...'],
+  },
+  {
+    name: '두억시니', steps: 7, colours: 5, patch: 9, double: 9, numbers: [8, 11], units: 18, eyes: [[5, 4], [5, 8]],
+    shape: ['.#.........#.', '.##.......##.', '.###########.', '..#########..', '.###########.', '.###########.', '#############', '#############', '#############', '#############', '.###########.', '.###########.', '..###...###..', '.###.....###.'],
+  },
 ];
+export const spiritAt = (index: number): { name: string; eyes: [number, number][]; steps: number } => (index === 0 ? GUIDE : SPIRITS[index - 1]!);
+export const LAST = SPIRITS.length;

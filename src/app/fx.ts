@@ -94,7 +94,7 @@ export class Sparks {
   }
 }
 
-/** Restarts-safe scale punch. */
+/** Scale punch, safe to restart. */
 export function punch(el: Element, scale: number, ms = 220): void {
   el.animate([{ transform: `scale(${scale})` }, { transform: `scale(${1 - (scale - 1) * 0.25})`, offset: 0.55 }, { transform: 'scale(1)' }], {
     duration: ms,
@@ -113,17 +113,3 @@ export function shake(el: Element, size: number, ms: number): void {
   }
   el.animate(frames, { duration: ms });
 }
-
-/** Counts a number up in `set`, ending exactly on `to`. */
-export async function countUp(clock: Clock, from: number, to: number, ms: number, set: (value: number) => void): Promise<void> {
-  const frames = Math.floor(ms / 28);
-  for (let i = 1; i < frames && !clock.skipped; i++) {
-    const t = i / frames;
-    set(Math.round(from + (to - from) * (1 - (1 - t) ** 2.2)));
-    await clock.wait(28);
-  }
-  set(to);
-}
-
-/** 0 for a plain move, up to 4 for a six-figure one. */
-export const tierOf = (total: number): number => (total >= 100000 ? 4 : total >= 10000 ? 3 : total >= 1000 ? 2 : total >= 150 ? 1 : 0);

@@ -82,34 +82,21 @@ export class Sound {
     });
   }
 
-  link(count: number): void {
-    this.tone({ f: pitch(count - 1), dur: 0.16, gain: 0.22 });
-    this.tone({ f: pitch(count - 1) * 2, type: 'sine', dur: 0.1, gain: 0.07 });
+  /** The `n`-th piece of a move comes off; the longer the move, the higher. */
+  pluck(n: number): void {
+    const f = pitch(Math.min(n, 24), 262);
+    this.tone({ f, dur: 0.13, gain: 0.17 });
+    this.tone({ f: f * 2, type: 'sine', dur: 0.08, gain: 0.05 });
   }
-  unlink(count: number): void {
-    this.tone({ f: pitch(count - 1), dur: 0.08, gain: 0.1 });
+  /** The `n`-th charm of a move goes off. */
+  charm(n: number): void {
+    const f = pitch(Math.min(n + 2, 14), 392);
+    this.tone({ f, type: 'square', dur: 0.12, gain: 0.06 });
+    this.tone({ f: f * 1.5, dur: 0.28, gain: 0.15 });
+    this.tone({ f: 130, to: 60, type: 'sine', dur: 0.2, gain: 0.4 });
   }
-  pop(i: number): void {
-    this.tone({ f: 500 + i * 60, to: 900 + i * 80, type: 'sine', dur: 0.06, gain: 0.12 });
-  }
-  /** The `n`-th charm firing of a move; multipliers ring a fifth on top. */
-  fire(n: number, op: string): void {
-    const f = pitch(n, 392);
-    this.tone({ f, type: 'square', dur: 0.11, gain: 0.07 });
-    this.tone({ f, dur: 0.2, gain: 0.2 });
-    if (op === 'times') {
-      this.tone({ f: f * 1.5, dur: 0.28, gain: 0.16 });
-      this.tone({ f: 130, to: 65, type: 'sine', dur: 0.18, gain: 0.4 });
-    }
-    if (op === 'coins') this.tone({ f: f * 3, type: 'sine', dur: 0.25, gain: 0.12, at: 0.04 });
-  }
-  slam(tier: number): void {
-    this.noise(0.08 + tier * 0.03, 0.16 + tier * 0.05, 1600);
-    this.tone({ f: 200, to: 70, type: 'sine', dur: 0.14, gain: 0.35 });
-  }
-  /** Rising roll while a big total counts up. */
-  roll(tier: number): void {
-    for (let i = 0; i < 3 + tier * 2; i++) this.tone({ f: pitch(i + tier, 440), type: 'square', dur: 0.05, gain: 0.045, at: i * 0.045 });
+  dud(): void {
+    this.tone({ f: 180, to: 120, dur: 0.16, gain: 0.2 });
   }
   hit(tier: number): void {
     this.tone({ f: 170 - tier * 14, to: 38, type: 'sine', dur: 0.2 + tier * 0.1, gain: 0.5 + tier * 0.08 });
@@ -129,14 +116,6 @@ export class Sound {
   }
   pick(): void {
     [0, 2, 4].forEach((s, i) => this.tone({ f: pitch(s, 440), dur: 0.2, gain: 0.15, at: i * 0.05 }));
-  }
-  upgrade(): void {
-    [0, 2, 4, 5, 7, 9].forEach((s, i) => this.tone({ f: pitch(s, 440), type: i > 3 ? 'square' : 'triangle', dur: 0.24, gain: i > 3 ? 0.07 : 0.17, at: i * 0.055 }));
-  }
-  /** Two charms made for each other fire together. */
-  pair(): void {
-    [0, 4, 9].forEach((s) => this.tone({ f: pitch(s, 392), type: 'sawtooth', dur: 0.45, gain: 0.05 }));
-    this.tone({ f: 98, to: 49, type: 'sine', dur: 0.35, gain: 0.45 });
   }
   tap(): void {
     this.tone({ f: 520, dur: 0.05, gain: 0.09 });

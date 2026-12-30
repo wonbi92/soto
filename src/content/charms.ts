@@ -1,66 +1,28 @@
-import type { CharmDef, Kind } from '../core/types';
+import type { CharmDef, CharmId } from '../core/types';
 
-const LOVE: Kind = 0;
-const WEALTH: Kind = 1;
-const STUDY: Kind = 2;
-const HEALTH: Kind = 3;
-const WARD: Kind = 4;
-
-/** One trigger, one effect, one short line. Every trigger can be seen on the screen. */
 export const CHARMS: readonly CharmDef[] = [
-  // Orbs that go out
-  { id: 'tie', name: '인연부', trigger: { on: 'orbs', kind: LOVE }, op: 'mult', base: 2, up: 2, opener: true, text: (n) => `연애 구슬 1개당 배수 +${n}` },
-  { id: 'vigor', name: '무병부', trigger: { on: 'orbs', kind: HEALTH }, op: 'points', base: 20, up: 20, opener: true, text: (n) => `건강 구슬 1개당 점수 +${n}` },
-  { id: 'purse', name: '돈줄부', trigger: { on: 'orbs', kind: WEALTH }, op: 'coins', base: 1, up: 1, text: (n) => `재물 구슬 1개당 엽전 +${n}` },
-  { id: 'scholar', name: '장원부', trigger: { on: 'luck', kind: STUDY }, op: 'mult', base: 4, up: 4, grow: 2, opener: true, text: (n) => `공부가 나가면 배수 +${n}` },
-  { id: 'shield', name: '액막이부', trigger: { on: 'luck', kind: WARD }, op: 'times', base: 3, up: 1, opener: true, text: (n) => `액막이가 나가면 배수 ×${n}` },
-  { id: 'every', name: '모둠부', trigger: { on: 'every' }, op: 'mult', base: 1, up: 1, opener: true, text: (n) => `아무 구슬 1개당 배수 +${n}` },
-  { id: 'many', name: '장수부', trigger: { on: 'count', min: 5 }, op: 'times', base: 5, up: 2, text: (n) => `5개 이상 나가면 배수 ×${n}` },
-  { id: 'devoted', name: '단심부', trigger: { on: 'same' }, op: 'times', base: 2, up: 1, text: (n) => `직전과 같은 기운이면 배수 ×${n}` },
-  { id: 'bridge', name: '다리부', trigger: { on: 'bridge' }, op: 'bridge', base: 1, up: 0, mode: 'hand', text: () => '건강은 어느 기운과도 함께 나가요' },
-  // Coins
-  { id: 'fortune', name: '복전부', trigger: { on: 'coins' }, op: 'points', base: 5, up: 5, opener: true, text: (n) => `가진 엽전 1개당 점수 +${n}` },
-  { id: 'granary', name: '만석부', trigger: { on: 'rich', min: 15 }, op: 'times', base: 3, up: 1, text: (n) => `엽전 15개 이상이면 배수 ×${n}` },
-  // The spirit's path
-  { id: 'brink', name: '벼랑부', trigger: { on: 'last' }, op: 'times', base: 3, up: 1, text: (n) => `한 걸음 앞이면 배수 ×${n}` },
-  { id: 'nerve', name: '배짱부', trigger: { on: 'last' }, op: 'times', base: 2, up: 1, grow: 1, text: (n) => `한 걸음 앞이면 배수 ×${n}` },
-  { id: 'patience', name: '기다림부', trigger: { on: 'steps' }, op: 'mult', base: 2, up: 2, text: (n) => `귀신이 온 걸음마다 배수 +${n}` },
-  // Cells of the box
-  { id: 'echo', name: '메아리부', trigger: { on: 'right' }, op: 'again', base: 1, up: 0, text: () => '오른쪽 부적이 한 번 더 발동' },
-  { id: 'shadow', name: '그림자부', trigger: { on: 'below' }, op: 'again', base: 1, up: 0, text: () => '아래 부적이 한 번 더 발동' },
-  { id: 'stair', name: '디딤부', trigger: { on: 'above' }, op: 'times', base: 2, up: 1, text: (n) => `위 부적이 발동했으면 배수 ×${n}` },
-  { id: 'touch', name: '어깨부', trigger: { on: 'touch' }, op: 'mult', base: 2, up: 2, text: (n) => `맞닿은 부적 1장당 배수 +${n}` },
-  { id: 'gap', name: '여백부', trigger: { on: 'gaps' }, op: 'points', base: 10, up: 10, opener: true, text: (n) => `맞닿은 빈칸 1칸당 점수 +${n}` },
-  { id: 'line', name: '한줄부', trigger: { on: 'line' }, op: 'times', base: 2, up: 1, text: (n) => `가로줄 3칸이 다 차면 배수 ×${n}` },
+  { id: 'tie', name: '인연부', kind: 0, text: '연애 기운이 멈춘 자리에 맞닿은 덩이들이 통째로 떨어져요' },
+  { id: 'twin', name: '짝꿍부', kind: 0, text: '연애 조각이 떨어지면 거울처럼 반대편 조각도 떨어져요' },
+  { id: 'crush', name: '첫눈부', kind: 0, every: 8, text: '연애 조각 8개를 떼면 가장 큰 덩이가 통째로 떨어져요' },
+  { id: 'coin', name: '돈벼락부', kind: 1, every: 7, text: '재물 조각 7개를 떼면 엽전이 가장 긴 세로줄을 뚫어요' },
+  { id: 'roll', name: '굴렁쇠부', kind: 1, every: 7, text: '재물 조각 7개를 떼면 엽전이 가장 긴 가로줄을 쓸어요' },
+  { id: 'gild', name: '금칠부', kind: 1, text: '기운이 남으면 다른 조각도 4개까지 재물로 바꿔 떼요' },
+  { id: 'streak', name: '장원부', kind: 2, text: '공부 기운 다음에 보내는 기운은 두 배로 떼요' },
+  { id: 'grow', name: '책갈피부', kind: 2, every: 4, text: '공부 조각 4개를 떼면 맨 앞 기운이 모두 2씩 커져요' },
+  { id: 'pals', name: '글동무부', kind: 2, text: '공부 기운을 보내면 옆줄 맨 앞 기운도 함께 나가요' },
+  { id: 'post', name: '장승부', kind: 3, every: 7, text: '건강 조각 7개를 떼면 귀신이 한 걸음 물러나요' },
+  { id: 'vine', name: '덩굴부', kind: 3, text: '건강 조각이 떨어지면 바로 위아래 조각도 떨어져요' },
+  { id: 'rest', name: '쉼표부', kind: 3, text: '건강 기운을 보내면 귀신이 걷지 않아요' },
+  { id: 'burst', name: '폭죽부', kind: 4, text: '액막이 기운이 멈춘 자리가 크게 터져 둘레를 날려요' },
+  { id: 'spark', name: '불씨부', kind: 4, every: 5, text: '액막이 조각 5개를 떼면 그 자리가 크게 터져요' },
+  { id: 'kite', name: '연줄부', kind: 4, text: '몸통에서 끊긴 조각은 통째로 날아가요' },
 ];
+export const CHARM_BY_ID = Object.fromEntries(CHARMS.map((c) => [c.id, c])) as Record<CharmId, CharmDef>;
 
-export const CHARM_BY_ID: Readonly<Record<string, CharmDef>> = Object.fromEntries(CHARMS.map((c) => [c.id, c]));
-
-/** Charms that make something outsized together. No rule of their own: the stall points them out, and they are cheered when they first fire together. */
-export const PAIRS: readonly (readonly [string, string])[] = [
-  ['brink', 'echo'],
-  ['brink', 'shadow'],
-  ['brink', 'patience'],
-  ['brink', 'stair'],
-  ['nerve', 'echo'],
-  ['nerve', 'shadow'],
-  ['nerve', 'stair'],
-  ['tie', 'devoted'],
-  ['tie', 'echo'],
-  ['scholar', 'echo'],
-  ['scholar', 'shadow'],
-  ['scholar', 'devoted'],
-  ['shield', 'echo'],
-  ['shield', 'shadow'],
-  ['shield', 'stair'],
-  ['bridge', 'many'],
-  ['bridge', 'vigor'],
-  ['every', 'many'],
-  ['many', 'echo'],
-  ['purse', 'granary'],
-  ['purse', 'fortune'],
-  ['fortune', 'granary'],
-  ['touch', 'line'],
-  ['touch', 'shadow'],
+/** Charms of which one sets the other off. */
+export const PAIRS: readonly (readonly [CharmId, CharmId])[] = [
+  ['coin', 'kite'], ['roll', 'kite'], ['crush', 'kite'], ['twin', 'kite'], ['burst', 'kite'], ['spark', 'kite'],
+  ['coin', 'gild'], ['roll', 'gild'], ['coin', 'roll'], ['coin', 'spark'], ['roll', 'spark'], ['burst', 'spark'],
+  ['coin', 'burst'], ['roll', 'burst'], ['streak', 'pals'], ['grow', 'pals'], ['pals', 'rest'], ['post', 'vine'], ['tie', 'crush'], ['twin', 'crush'],
 ];
-export const matesOf = (id: string): string[] => PAIRS.filter((p) => p.includes(id)).map((p) => (p[0] === id ? p[1] : p[0]));
+export const matesOf = (id: CharmId): CharmId[] => PAIRS.flatMap(([a, b]) => (a === id ? [b] : b === id ? [a] : []));

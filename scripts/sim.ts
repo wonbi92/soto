@@ -1,86 +1,65 @@
-// Plays many nights with simple bots: npm run sim [seeds] [hand|watch] [part of a label]
-import { CHARMS, PAIRS, SPIRITS, isLeader } from '../src/content';
-import { CELLS, HEALTH, createGame, reach, score, step, type Box, type GameState, type Kind, type Mode } from '../src/core';
-import { STRATEGIES, arrange, choose, type Player, type Strategy } from './bot';
+/** Plays many nights: `npm run sim -- [nights] [part of a label]`. */
+import { CHARM_BY_ID, LAST, SPIRITS } from '../src/content';
+import { createGame, step, type GameState } from '../src/core';
+import { ALL, careful, FAMILIES, PICKS, decide, family, type Pick } from './bot';
 
-const seeds = Number(process.argv[2] ?? 100);
-const modes = (['hand', 'watch'] as Mode[]).filter((m) => !process.argv[3] || process.argv[3] === 'all' || process.argv[3] === m);
-const only = process.argv[4] ?? '';
-const median = (list: number[]): number => [...list].sort((a, b) => a - b)[Math.floor(list.length / 2)] ?? 0;
-const mean = (list: number[]): number => list.reduce((a, b) => a + b, 0) / Math.max(1, list.length);
-const percent = (n: number): string => `${Math.round((100 * n) / seeds)}%`.padStart(4);
+const nights = Number(process.argv[2] ?? 100);
+const only = process.argv[3] ?? '';
 
-function night(strategy: Strategy, seed: number, mode: Mode, player: Player) {
-  let noise = seed * 7919;
-  const random = (): number => (noise = (noise * 48271) % 2147483647) / 2147483647;
-  let state: GameState = createGame(seed, mode);
-  const counts: number[] = [];
-  const fires: number[] = [];
-  const filled: number[] = [];
-  const steps: number[] = [];
-  let taken = 0;
-  while (state.status === 'play' || state.status === 'stall') {
-    const action = state.status === 'stall' ? strategy.shop(state, random) : mode === 'watch' ? { type: 'next' as const } : { type: 'play' as const, kind: choose(state, player) };
-    if (action.type === 'leave') {
-      if (strategy.orders) state = { ...state, box: arrange(state.box, state) };
-      filled.push(state.box.filter(Boolean).length);
-    }
-    const result = step(state, action);
-    if (result.error) throw new Error(`${strategy.name}: ${result.error} ${JSON.stringify(action)}`);
-    state = result.state;
-    for (const e of result.events) {
-      if (e.type === 'scored') {
-        counts.push(e.breakdown.count);
-        fires.push(e.breakdown.fires.length);
-      }
-      if (e.type === 'took') taken++;
-      if (e.type === 'banished') steps.push(SPIRITS[e.spirit]!.steps - e.stepsLeft);
+/** Not the game's own numbers: these only drive the players that choose blindly. */
+const dice = (seed: number) => {
+  let x = seed * 7919 + 1;
+  return (n: number) => (x = (x * 48271) % 2147483647) % n;
+};
+interface Night { state: GameState; biggest: number[] }
+function play(seed: number, pick: Pick | null, depth: number): Night {
+  const rand = dice(seed);
+  let s = createGame(seed, false);
+  const biggest: number[] = [];
+  while (s.status === 'play' || s.status === 'offer') {
+    if (s.status === 'offer' && !pick) s = { ...s, status: 'play', offer: [] };
+    else {
+      const r = step(s, decide(s, pick ?? PICKS.random!, depth, rand));
+      if (r.error) throw new Error(r.error);
+      if (s.status === 'play') biggest.push(r.events.reduce((n, e) => n + (e.type === 'hit' ? e.hits.filter((h) => h.fell).length : 0), 0));
+      s = r.state;
     }
   }
-  return { banished: state.spirit + (state.status === 'won' ? 1 : 0), best: state.best!.total, moves: state.moves, counts, fires, filled, steps, taken };
+  return { state: s, biggest };
 }
+const pct = (n: number, of: number): string => `${Math.round((100 * n) / Math.max(1, of))}%`.padStart(4);
+const median = (list: number[]): number => [...list].sort((a, b) => a - b)[Math.floor(list.length / 2)] ?? 0;
 
-function report(mode: Mode, label: string, strategy: Strategy, player: Player = 'planner'): void {
+function row(label: string, pick: Pick | null, depth: number): void {
   if (!label.includes(only)) return;
-  const nights = Array.from({ length: seeds }, (_, i) => night(strategy, i + 1, mode, player));
-  const past = SPIRITS.map((_, i) => nights.filter((n) => n.banished > i).length);
-  const box = SPIRITS.map((_, i) => mean(nights.flatMap((n) => (n.filled[i] === undefined ? [] : [n.filled[i]!]))).toFixed(1));
+  const all = Array.from({ length: nights }, (_, i) => play(i + 1, pick, depth));
+  const won = all.filter((n) => n.state.status === 'won');
+  const past = SPIRITS.map((_, i) => pct(all.filter((n) => n.state.status === 'won' || n.state.spirit > i + 1).length, nights)).join('');
+  // How near the gate the spirits came, over the ones from the third on that were driven off.
+  const spare = all.flatMap((n) => n.state.spare.slice(2));
+  const final = won.map((n) => n.state.spare.at(-1)!);
   console.log(
-    `${label.padEnd(34)} win ${percent(past[8]!)} | past 1-9 ${past.map(percent).join('')} | best move ${median(nights.map((n) => n.best))}` +
-      ` | orbs ${mean(nights.flatMap((n) => n.counts)).toFixed(1)} | firings ${mean(nights.flatMap((n) => n.fires)).toFixed(1)} | moves ${median(nights.map((n) => n.moves))}` +
-      ` | steps used ${mean(nights.flatMap((n) => n.steps)).toFixed(1)} | box ${box.join(' ')}`,
+    `${label.padEnd(34)} win${pct(won.length, nights)} | past 1-${LAST}${past} | spirits 3+ gone with 0/1/2 steps left${[0, 1, 2].map((k) => pct(spare.filter((x) => x === k).length, spare.length)).join('')} | final ≤1 left ${pct(final.filter((x) => x <= 1).length, final.length)} | moves ${median(all.map((n) => n.state.moves))} | pieces a move ${(all.flatMap((n) => n.biggest).reduce((a, b) => a + b, 0) / all.flatMap((n) => n.biggest).length).toFixed(1)} | biggest ${median(all.map((n) => n.state.best))}`,
   );
 }
 
-for (const mode of modes) {
-  console.log(`\n== ${mode} == ${SPIRITS.map((s, i) => `${s.luck[mode]}/${s.steps}${isLeader(i) ? '*' : ''}`).join(' ')} · ${seeds} seeds`);
-  for (const strategy of Object.values(STRATEGIES)) report(mode, strategy.name, strategy);
-  if (mode === 'hand') {
-    report(mode, 'strong build, always strongest now', STRATEGIES.reader, 'greedy');
-    report(mode, 'many at once, always strongest now', STRATEGIES.many, 'greedy');
-    report(mode, 'strong build, always most orbs', STRATEGIES.reader, 'biggest');
-  } else report(mode, 'strong build, not arranged', { ...STRATEGIES.reader, orders: false });
-}
-if (only) process.exit();
+console.log(SPIRITS.map((d) => `${d.name} ${d.shape.join('').replaceAll('.', '').length}/${d.steps}`).join(' · '), `· ${nights} nights`);
+row('no charms', null, 3);
+row('random charms', PICKS.random!, 3);
+row('charms that do not touch', PICKS.apart!, 3);
+for (const [name, ids] of Object.entries(FAMILIES)) row(`family: ${name}`, family(ids), 3);
+row('joined charms', PICKS.joined!, 3);
+row('charms thought through', careful, 3);
+row('charms thought through, one ahead', careful, 1);
+row('joined charms, one move ahead', PICKS.joined!, 1);
+row('random charms, one move ahead', PICKS.random!, 1);
 
-/** What charms at level 1 do with one ordinary move: 3 orbs, 20 coins, last step, the same luck again, in their best cells. */
-function peak(ids: string[]): number {
-  const more = ids.includes('bridge') ? 1 : 0;
-  let top = 0;
-  for (let a = 0; a < CELLS; a++) {
-    for (let b = 0; b < (ids[1] ? CELLS : 1); b++) {
-      if (ids[1] && a === b) continue;
-      const box: Box = Array.from({ length: CELLS }, (_, i) => (i === a ? { id: ids[0]!, level: 1, value: 0 } : ids[1] && i === b ? { id: ids[1], level: 1, value: 0 } : null));
-      for (let kind = 0 as Kind; kind < 5; kind++) {
-        top = Math.max(top, score({ box, coins: 20, prevKind: kind, steps: 1, taken: 4 }, { kind, count: 3 + more, health: kind === HEALTH ? 3 + more : more }).total);
-      }
-    }
+if (only === 'charms') {
+  // How often a night with a charm in it is won, with blind choices.
+  const all = Array.from({ length: nights }, (_, i) => play(i + 1, PICKS.random!, 2));
+  for (const id of ALL) {
+    const having = all.filter((n) => n.state.charms.some((c) => c.id === id));
+    const mean = having.reduce((a, n) => a + n.state.spare.length, 0) / having.length;
+    console.log(CHARM_BY_ID[id].name.padEnd(8), pct(having.filter((n) => n.state.status === 'won').length, having.length), mean.toFixed(2), having.length);
   }
-  return top;
 }
-console.log('\nPairs, one move of 3 orbs (4 with 다리부): alone → together');
-const names = Object.fromEntries(CHARMS.map((c) => [c.id, c.name]));
-for (const { ids, together } of PAIRS.map((ids) => ({ ids, together: peak([...ids]) })).sort((a, b) => b.together - a.together)) {
-  console.log(`${ids.map((id) => `${names[id]} ${peak([id])}`).join(' + ')} → ${together}`);
-}
-console.log(`\nPosition charms: ${CHARMS.filter((c) => reach(c.trigger, 4).length).map((c) => c.name).join(' ')}`);
