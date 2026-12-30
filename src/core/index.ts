@@ -1,3 +1,3 @@
-export * from './types';
-export * from './shape';
 export * from './engine';
+export * from './rng';
+export * from './types';

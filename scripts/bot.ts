@@ -1,60 +1,92 @@
-/** Players for the simulation and the browser check. */
-import { CHARMS, CHARM_BY_ID, matesOf } from '../src/content';
-import { hitCount, step, type Action, type CharmId, type GameState } from '../src/core';
+import { step, type GameEvent, type GameState } from '../src/core';
 
-export const lanesOf = (s: GameState): number[] => s.lanes.flatMap((l, i) => (l.length ? [i] : []));
+export interface Play { won: boolean; taps: number; ignitions: number; best: number; peak: number; order: number[] }
+type Pick = (s: GameState, moves: Move[]) => Move;
+export interface Move { lane: number; state: GameState; events: GameEvent[] }
 
-/** How well things stand: what is left to do against the steps left to do it. */
-function worth(s: GameState, spirit: number): number {
-  if (s.status === 'won' || s.spirit !== spirit) return 1e6 + s.spare.at(-1)! * 100;
-  if (s.status === 'lost') return -1e5 - hitCount(s.cells);
-  return s.steps * 9 - hitCount(s.cells);
-}
-function ahead(s: GameState, spirit: number, depth: number): number {
-  if (!depth || s.status !== 'play' || s.spirit !== spirit) return worth(s, spirit);
-  return Math.max(...lanesOf(s).map((lane) => ahead(step(s, { type: 'send', lane }).state, spirit, depth - 1)));
-}
-/** Looks `depth` moves ahead; everything it uses is on the screen. */
-export function think(s: GameState, depth: number): number {
-  let best = -Infinity;
-  let pick = 0;
-  for (const lane of lanesOf(s)) {
-    const v = ahead(step(s, { type: 'send', lane }).state, s.spirit, depth - 1);
-    if (v > best) [best, pick] = [v, lane];
+export const movesOf = (s: GameState): Move[] =>
+  s.status !== 'playing' ? [] : [0, 1, 2].filter((l) => s.lanes[l]?.length).map((lane) => ({ lane, ...step(s, { type: 'tap', lane }) }));
+export const held = (s: GameState): number => s.slots.filter(Boolean).length;
+export const tagsLeft = (s: GameState): number => s.tags.reduce<number>((n, t) => n + (t === null ? 0 : 1), 0);
+const fires = (m: Move): number => m.events.filter((e) => e.type === 'ignite').length;
+
+function run(start: GameState, pick: Pick): Play {
+  let s = start;
+  const out: Play = { won: false, taps: 0, ignitions: 0, best: 0, peak: 0, order: [] };
+  while (s.status === 'playing') {
+    const moves = movesOf(s);
+    if (!moves.length) throw new Error('no move left');
+    const m = pick(s, moves);
+    const n = fires(m);
+    out.ignitions += n;
+    out.best = Math.max(out.best, n);
+    out.order.push(m.lane);
+    s = m.state;
+    out.peak = Math.max(out.peak, held(s));
   }
-  return pick;
+  return { ...out, won: s.status === 'won', taps: s.taps.length };
 }
 
-/** Picks a charm: an index into the offer. */
-export type Pick = (s: GameState, rand: (n: number) => number) => number;
-const best = (s: GameState, score: (id: CharmId) => number): number => s.offer.reduce((b, id, i) => (score(id) > score(s.offer[b]!) ? i : b), 0);
-const count = (s: GameState, id: CharmId): number => s.cells.filter((p) => p?.kind === CHARM_BY_ID[id].kind).length;
-const mates = (s: GameState, id: CharmId): number => matesOf(id).filter((m) => s.charms.some((c) => c.id === m)).length;
+export const random = (s: GameState, rng: (n: number) => number): Play => run(s, (_, moves) => moves[rng(moves.length)]!);
 
-export const PICKS: Record<string, Pick> = {
-  random: (s, rand) => rand(s.offer.length),
-  apart: (s) => best(s, (id) => -mates(s, id)),
-  joined: (s) => best(s, (id) => mates(s, id) * 100 + count(s, id)),
-};
-/** Thinks each charm through against the spirit that already stands there, as a careful player can. */
-export const careful: Pick = (s) => {
-  const tried = s.offer.map((id, index) => {
-    let t = step(s, { type: 'take', index }).state;
-    while (t.status === 'play' && t.spirit === s.spirit) t = step(t, { type: 'send', lane: think(t, 1) }).state;
-    const score = t.status === 'lost' ? -hitCount(t.cells) : t.spare.at(-1)! * 10;
-    return score + mates(s, id) * 8;
+/** Keeps slots free and never looks further than the tap at hand; ties are broken by chance. */
+export const safe = (s: GameState, rng: (n: number) => number): Play =>
+  run(s, (_, moves) => {
+    const score = (m: Move) => (m.state.status === 'won' ? 1e6 : -held(m.state) * 1000 - tagsLeft(m.state));
+    const top = Math.max(...moves.map(score));
+    const best = moves.filter((m) => score(m) === top);
+    return best[rng(best.length)]!;
   });
-  return tried.indexOf(Math.max(...tried));
-};
-/** Leans to one family of charms, whatever the spirit looks like. */
-export const family = (ids: CharmId[]): Pick => (s) => best(s, (id) => (ids.includes(id) ? 1000 : 0) + mates(s, id) * 10);
-export const FAMILIES: Record<string, CharmId[]> = {
-  love: ['tie', 'twin', 'crush', 'burst'],
-  wealth: ['coin', 'roll', 'gild', 'kite'],
-  study: ['streak', 'grow', 'pals', 'gild'],
-  health: ['post', 'vine', 'rest', 'spark'],
-  ward: ['burst', 'spark', 'kite', 'tie'],
-};
-export const decide = (s: GameState, pick: Pick, depth: number, rand: (n: number) => number = () => 0): Action =>
-  s.status === 'offer' ? { type: 'take', index: pick(s, rand) } : { type: 'send', lane: think(s, depth) };
-export const ALL = CHARMS.map((c) => c.id);
+
+/** Looks `depth` taps past the next one and likes fire: it plays buried colours on purpose, but not into a loss. */
+export function bold(start: GameState, depth = 2): Play {
+  const value = (m: Move, d: number, fire: number): number => {
+    const f = fire + fires(m) * 6 + m.events.filter((e) => e.type === 'burn').length;
+    if (m.state.status === 'lost') return -1e6;
+    if (m.state.status === 'won' || d === 0) return f * 3 - tagsLeft(m.state) * 0.3 - (held(m.state) === m.state.slots.length - 1 ? 4 : 0);
+    return Math.max(...movesOf(m.state).map((n) => value(n, d - 1, f)));
+  };
+  return run(start, (_, moves) => {
+    const scored = moves.map((m) => [m, value(m, depth, 0)] as const);
+    return scored.reduce((a, b) => (b[1] > a[1] ? b : a))[0];
+  });
+}
+
+/** Searches for a winning order without any help. Null when there is none. */
+export function solve(start: GameState, budget = 200_000): number[] | null {
+  const seen = new Set<string>();
+  let left = budget;
+  const go = (s: GameState): number[] | null => {
+    if (s.status === 'won') return s.taps;
+    if (s.status === 'lost') return null;
+    const key = JSON.stringify([s.lanes.map((l) => l.length), s.slots.filter(Boolean).map((t) => [t!.kind, t!.left]), s.tags]);
+    if (seen.has(key)) return null;
+    seen.add(key);
+    if (--left < 0) throw new Error('solver budget spent');
+    for (const m of movesOf(s).sort((a, b) => held(a.state) - held(b.state) || tagsLeft(a.state) - tagsLeft(b.state))) {
+      const found = go(m.state);
+      if (found) return found;
+    }
+    return null;
+  };
+  return go(start);
+}
+
+/** Every order of taps, by distinct state: how a level can end, and the fewest ignitions of any way through. */
+export function exhaust(start: GameState, limit = 400_000): { losable: boolean; minIgnitions: number; states: number } {
+  const memo = new Map<string, number>();
+  let losable = false;
+  const go = (s: GameState): number => {
+    if (s.status === 'lost') losable = true;
+    if (s.status !== 'playing') return 0;
+    const key = JSON.stringify([s.lanes.map((l) => l.length), s.slots.map((t) => t && [t.id, t.kind, t.left]), s.tags]);
+    const known = memo.get(key);
+    if (known !== undefined) return known;
+    if (memo.size > limit) throw new Error('too many states');
+    const best = Math.min(...movesOf(s).map((m) => fires(m) + go(m.state)));
+    memo.set(key, best);
+    return best;
+  };
+  const minIgnitions = go(start);
+  return { losable, minIgnitions, states: memo.size };
+}

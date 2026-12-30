@@ -1,36 +1,41 @@
-import type { GameState } from '../core';
+import { reaches, type GameState, type Kind } from '../core';
 import { h } from './dom';
-import { HAND, KIND_ICONS } from './icons';
+import { HAND, KIND_ICONS, SMOKE } from './icons';
+import { talisman } from './stage';
 import { S } from './strings';
 
-/** The three queues of lucks. All of every queue can be seen; only its head can be sent. */
+/** The three lanes of talismans, all of them in the open. Only the head answers a tap. */
 export class Lanes {
   readonly el = h('div.lanes');
 
-  constructor(private readonly tapped: (lane: number) => void) {}
+  constructor(private readonly tapped: (lane: number, from: DOMRect) => void) {}
 
-  show(state: GameState, chosen: number | null, wasted: boolean[], hint: number | null): void {
+  show(state: GameState, moved: number | null, hint: number | null): void {
+    // As tall as the level's longest lane from the first tap to the last, so nothing moves while playing.
+    this.el.style.setProperty('--q', String(Math.max(...state.def.lanes.map((l) => l.split(' ').length)) - 1));
+    const open = state.status === 'playing';
     this.el.replaceChildren(
       ...state.lanes.map((lane, i) => {
         const [head, ...rest] = lane;
-        const count = (n: number) => h('b', null, n);
+        const gone = (kind: Kind) => !state.tags.includes(kind);
+        if (!head) return h('div.lane', null, h('div.head.none'));
+        const wait = !gone(head.kind) && !reaches(state, head.kind);
+        const paper = talisman(head.kind, head.share, gone(head.kind) ? '.spent' : '');
+        const button = h('button.head', { type: 'button', 'data-lane': i, 'aria-label': `${S.kinds[head.kind]} ${head.share}` }, paper, wait ? h('span.wisp', { svg: SMOKE }) : null);
+        const go = (): void => this.tapped(i, paper.getBoundingClientRect());
+        if (open) {
+          // Pointer-down, so fast tapping is never eaten; a click without a pointer is a keyboard.
+          button.addEventListener('pointerdown', (e) => e.button === 0 && go());
+          button.addEventListener('click', (e) => e.detail === 0 && go());
+        }
         return h(
-          'div.lane',
+          `div.lane${moved === i ? '.moved' : ''}`,
           null,
-          head
-            ? h(
-                `button.head${chosen === i ? '.chosen' : ''}${wasted[i] ? '.wasted' : ''}`,
-                { type: 'button', 'data-lane': i, 'data-kind': head.kind, 'aria-label': `${S.kinds[head.kind]} ${head.n}`, onclick: () => this.tapped(i) },
-                h('span.glyph', { svg: KIND_ICONS[head.kind] }),
-                count(head.n),
-                h('small', null, chosen === i ? S.send : wasted[i] ? S.none : S.kinds[head.kind]),
-                hint === i ? h('span.finger', { svg: HAND }) : null,
-              )
-            : h('div.head.empty', null, S.empty),
-          h('div.queue', null, ...rest.map((u) => h('i.unit', { 'data-kind': u.kind }, h('span', { svg: KIND_ICONS[u.kind] }), count(u.n)))),
+          button,
+          h('div.queue', null, ...rest.map((u) => h(`span.next${gone(u.kind) ? '.spent' : ''}`, { 'data-kind': u.kind }, h('i', { svg: KIND_ICONS[u.kind] }), h('b', null, u.share)))),
+          hint === i ? h('div.hint', null, h('span', { svg: HAND }), h('em', null, S.tapHere)) : null,
         );
       }),
     );
   }
-  head = (lane: number): HTMLElement => (this.el.children[lane]!.firstElementChild ?? this.el) as HTMLElement;
 }

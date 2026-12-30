@@ -82,54 +82,83 @@ export class Sound {
     });
   }
 
-  /** The `n`-th piece of a move comes off; the longer the move, the higher. */
-  pluck(n: number): void {
-    const f = pitch(Math.min(n, 24), 262);
-    this.tone({ f, dur: 0.13, gain: 0.17 });
-    this.tone({ f: f * 2, type: 'sine', dur: 0.08, gain: 0.05 });
-  }
-  /** The `n`-th charm of a move goes off. */
-  charm(n: number): void {
-    const f = pitch(Math.min(n + 2, 14), 392);
-    this.tone({ f, type: 'square', dur: 0.12, gain: 0.06 });
-    this.tone({ f: f * 1.5, dur: 0.28, gain: 0.15 });
-    this.tone({ f: 130, to: 60, type: 'sine', dur: 0.2, gain: 0.4 });
-  }
-  dud(): void {
-    this.tone({ f: 180, to: 120, dur: 0.16, gain: 0.2 });
-  }
-  hit(tier: number): void {
-    this.tone({ f: 170 - tier * 14, to: 38, type: 'sine', dur: 0.2 + tier * 0.1, gain: 0.5 + tier * 0.08 });
-    this.noise(0.1 + tier * 0.09, 0.2 + tier * 0.09, 900 + tier * 1100);
-    if (tier >= 3) this.tone({ f: 55, to: 28, type: 'sawtooth', dur: 0.6, gain: 0.22 });
-  }
-  banish(leader: boolean): void {
-    const notes = leader ? [0, 2, 4, 5, 7, 9] : [0, 2, 4, 5];
-    notes.forEach((s, i) => {
-      this.tone({ f: pitch(s, 523), dur: 0.35, gain: 0.17, at: 0.05 + i * 0.065 });
-      this.tone({ f: pitch(s, 1046), type: 'sine', dur: 0.4, gain: 0.06, at: 0.05 + i * 0.065 });
+  /** Filtered noise whose centre slides from `f` to `to`: whooshes and hisses. */
+  private sweep(f: number, to: number, dur: number, gain: number, at = 0, q = 0.8): void {
+    this.run((ctx, out) => {
+      const start = ctx.currentTime + at;
+      const src = ctx.createBufferSource();
+      src.buffer = this.hiss;
+      src.loop = true;
+      const filter = ctx.createBiquadFilter();
+      filter.type = 'bandpass';
+      filter.Q.value = q;
+      filter.frequency.setValueAtTime(f, start);
+      filter.frequency.exponentialRampToValueAtTime(to, start + dur);
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.0001, start);
+      g.gain.exponentialRampToValueAtTime(gain, start + dur * 0.35);
+      g.gain.exponentialRampToValueAtTime(0.0001, start + dur);
+      src.connect(filter);
+      filter.connect(g);
+      g.connect(out);
+      src.start(start);
+      src.stop(start + dur + 0.02);
     });
   }
-  step(alarm: boolean): void {
-    this.tone({ f: 150, to: 90, type: 'sine', dur: 0.1, gain: 0.3 });
-    if (alarm) [0, 0.16].forEach((at) => this.tone({ f: 233, type: 'square', dur: 0.12, gain: 0.08, at: 0.12 + at }));
+
+  /** The `n`-th tag of one talisman's run: a paper tick that climbs. */
+  tick(n: number, chain: number): void {
+    const f = pitch(Math.min(n, 11) + chain * 2, 392);
+    this.sweep(3800, 2200, 0.045, 0.3, 0, 1.2);
+    this.tone({ f, dur: 0.1, gain: 0.13 });
+    this.tone({ f: f * 2, type: 'sine', dur: 0.06, gain: 0.04 });
   }
-  pick(): void {
-    [0, 2, 4].forEach((s, i) => this.tone({ f: pitch(s, 440), dur: 0.2, gain: 0.15, at: i * 0.05 }));
+  /** One tag burns. */
+  crackle(): void {
+    this.sweep(1400 + Math.random() * 2400, 700, 0.05, 0.28, Math.random() * 0.03, 2.5);
+  }
+  /** A talisman sticks to the gate. */
+  thud(): void {
+    this.tone({ f: 165, to: 70, type: 'sine', dur: 0.12, gain: 0.24 });
+    this.noise(0.05, 0.16, 900);
+  }
+  /** A talisman starts waiting. */
+  smoulder(): void {
+    this.tone({ f: 98, to: 82, type: 'sine', dur: 0.5, gain: 0.2 });
+    this.sweep(500, 260, 0.55, 0.16);
+  }
+  /** Fire: a whoosh, a boom, crackling, and a chord that climbs with the chain. */
+  ignite(chain: number): void {
+    const c = Math.min(chain, 6);
+    this.sweep(260, 1900 + c * 350, 0.42 + c * 0.05, 0.42 + c * 0.05);
+    this.tone({ f: 120, to: 38, type: 'sine', dur: 0.34 + c * 0.05, gain: 0.5 + c * 0.05 });
+    for (let i = 0; i < 5 + c * 2; i++) this.sweep(1300 + Math.random() * 2600, 700, 0.045, 0.22, 0.12 + Math.random() * 0.5, 3);
+    for (const [i, s] of [0, 2, 3].entries()) this.tone({ f: pitch(s + (c - 1) * 2, 262), dur: 0.5 + c * 0.07, gain: 0.1 + c * 0.012, at: 0.05 + i * 0.025 });
+    if (c > 1) this.tone({ f: pitch(5 + (c - 1) * 2, 262), type: 'sine', dur: 0.7, gain: 0.12, at: 0.13 });
+  }
+  /** The house gets one light brighter. */
+  light(): void {
+    [0, 2, 3, 5, 7].forEach((s, i) => {
+      this.tone({ f: pitch(s, 392), dur: 0.9, gain: 0.13, at: i * 0.08 });
+      this.tone({ f: pitch(s, 784), type: 'sine', dur: 1.1, gain: 0.05, at: i * 0.08 });
+    });
+    this.tone({ f: 196, type: 'sine', dur: 1.4, gain: 0.16 });
+  }
+  full(): void {
+    this.tone({ f: 140, to: 88, type: 'sine', dur: 0.5, gain: 0.35 });
+    [294, 262, 220].forEach((f, i) => this.tone({ f, dur: 0.35, gain: 0.13, at: 0.08 + i * 0.13 }));
+  }
+  back(): void {
+    this.sweep(2200, 400, 0.3, 0.25);
+    [5, 3, 2].forEach((s, i) => this.tone({ f: pitch(s, 392), dur: 0.14, gain: 0.1, at: i * 0.06 }));
+  }
+  kite(): void {
+    this.tone({ f: 1250, to: 420, dur: 0.09, gain: 0.2 });
+    this.sweep(300, 1500, 1.6, 0.3, 0.05);
+    [0, 2, 3, 5, 7, 8, 10].forEach((s, i) => this.tone({ f: pitch(s, 392), dur: 1.1, gain: 0.12, at: 0.25 + i * 0.14 }));
   }
   tap(): void {
     this.tone({ f: 520, dur: 0.05, gain: 0.09 });
-  }
-  fail(): void {
-    [330, 294, 247, 165].forEach((f, i) => this.tone({ f, to: f * 0.94, dur: 0.4, gain: 0.2, at: i * 0.2 }));
-  }
-  rooster(): void {
-    const crow: [number, number, number, number][] = [[520, 760, 0, 0.13], [700, 860, 0.17, 0.13], [800, 1080, 0.34, 0.22], [1080, 620, 0.56, 0.6]];
-    for (const [f, to, at, dur] of crow) {
-      this.tone({ f, to, type: 'sawtooth', dur, gain: 0.1, at });
-      this.tone({ f: f * 2, to: to * 2, type: 'triangle', dur, gain: 0.05, at });
-    }
-    [0, 2, 4, 5, 7].forEach((s, i) => this.tone({ f: pitch(s, 392), dur: 0.7, gain: 0.13, at: 1.2 + i * 0.09 }));
   }
 }
 
