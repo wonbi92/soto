@@ -1,24 +1,35 @@
+import type { Mode } from '../core';
+
 /** What survives closing the page. Falls back to memory where storage is not allowed. */
 export interface Save {
   level: number;
   taps: number[];
-  rewound: boolean;
   cleared: number[];
-  /** Losses per level since it was last cleared, by mode: `on-10`, `off-10`. */
+  mode: Mode;
+  /** The next three are kept per mode and level, as in `shape-10`. Losses and the rewind start over once the level is cleared. */
   losses: Record<string, number>;
-  fire: boolean;
+  rewound: Record<string, boolean>;
+  /** The most talismans ever left unplayed. */
+  best: Record<string, number>;
   sound: boolean;
   /** The house has been lit once, so the card is on the gate. */
   card: boolean;
 }
 
-const KEY = 'aekmagi-fire-1';
-export const fresh = (): Save => ({ level: 1, taps: [], rewound: false, cleared: [], losses: {}, fire: true, sound: true, card: false });
+const KEY = 'aekmagi-fire-2';
+/** The version before shapes: same levels cleared, but other layouts and only two modes. */
+const OLD = 'aekmagi-fire-1';
+export const fresh = (): Save => ({ level: 1, taps: [], cleared: [], mode: 'shape', losses: {}, rewound: {}, best: {}, sound: true, card: false });
 
 export function loadSave(): Save {
   try {
     const raw = localStorage.getItem(KEY);
     if (raw) return { ...fresh(), ...(JSON.parse(raw) as Partial<Save>) };
+    const old = localStorage.getItem(OLD);
+    if (old) {
+      const { level = 1, cleared = [], sound = true, card = false } = JSON.parse(old) as Partial<Save>;
+      return { ...fresh(), level, cleared, sound, card };
+    }
   } catch {
     // Not allowed here, or not ours.
   }

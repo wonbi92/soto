@@ -1,14 +1,17 @@
-import { isExposed, neighbours, type GameEvent, type GameState, type Kind } from '../core';
+import { pairName } from '../content';
+import { isExposed, neighbours, type GameEvent, type GameState, type Kind, type Mode } from '../core';
 import { buzz, type Sound } from './audio';
 import { h } from './dom';
 import type { Fx } from './fx';
-import { BRUSH, HOUSE, KIND_ICONS, MAGPIE } from './icons';
+import { BRUSH, HOUSE, KIND_ICONS, MAGPIE, pictogram } from './icons';
 import { S } from './strings';
 
 /** Milliseconds. Every number that decides how the game feels is here. */
 const T = {
   fly: 150, bean: 150, gap: 64, fastest: 34, open: 45,
   catch: 190, fireGap: 96, burn: 85, spread: 26, between: 340,
+  /** Fire by shape: per cell of distance; and a fire passed on, which gets a moment of its own. */
+  step: 45, pass: 170, merge: 330, afterPair: 640,
   leave: 110, end: 320,
 };
 const COLOURS = ['#f2779f', '#f19a26', '#4f97f0', '#82c341', '#a97df0'];
@@ -20,10 +23,14 @@ interface Paper {
   busy: number;
   ticks: number;
   smoking: boolean;
+  /** Whose fire it burns with; empty in the plain mode. */
+  shapes: Kind[];
 }
 
-export function talisman(kind: Kind, share: number, extra = ''): HTMLElement {
-  return h(`div.talisman${extra}`, { 'data-kind': kind }, h('span.brush', { svg: BRUSH }), h('span.seal', { svg: KIND_ICONS[kind] }), h('b', null, share));
+export function talisman(kind: Kind, share: number, mode: Mode, extra = ''): HTMLElement {
+  const seal = h('span.seal', { svg: KIND_ICONS[kind] });
+  const face = mode === 'shape' ? h('span.face', null, seal, h('span.pic', { svg: pictogram([kind]) })) : h('span.face.old', null, h('span.brush', { svg: BRUSH }), seal);
+  return h(`div.talisman${extra}`, { 'data-kind': kind }, face, h('b', null, share));
 }
 
 /**
@@ -48,6 +55,8 @@ export class Stage {
   private queue: { at: number; run: () => void }[] = [];
   private live = new Map<number, Paper>();
   private lastFire = 0;
+  private lastPair = false;
+  private slotOf = new Map<number, number>();
   private nextSmoke = 0;
   private size = 20;
   private origin = { x: 0, y: 0 };
@@ -56,7 +65,7 @@ export class Stage {
   private total = 1;
   private lights = 0;
 
-  constructor(private readonly root: HTMLElement, private readonly fx: Fx, private readonly sound: Sound) {
+  constructor(private readonly root: HTMLElement, private readonly fx: Fx, private readonly sound: Sound, private readonly release: (lane: number, paper: HTMLElement) => void) {
     const frame = (): void => {
       this.advance(performance.now());
       requestAnimationFrame(frame);
@@ -138,6 +147,7 @@ export class Stage {
       const r = s.getBoundingClientRect();
       return { x: r.left - root.left + r.width / 2, y: r.top - root.top + r.height / 2 };
     });
+    this.root.style.setProperty('--gate', `${root.bottom - this.gate.getBoundingClientRect().top}px`);
     this.fx.resize(root.width, root.height);
   }
 
@@ -147,11 +157,12 @@ export class Stage {
   }
 
   private paper(id: number, kind: Kind, left: number, slot: number): Paper {
-    const el = talisman(kind, left, '.stuck');
+    const el = talisman(kind, left, this.state.mode, '.stuck');
+    this.slotOf.set(id, slot);
     el.style.setProperty('--slot', String(slot));
     el.dataset.slot = String(slot);
     this.papers.append(el);
-    const p: Paper = { el, slot, busy: 0, ticks: 0, smoking: false };
+    const p: Paper = { el, slot, busy: 0, ticks: 0, smoking: false, shapes: [] };
     this.live.set(id, p);
     return p;
   }
@@ -181,6 +192,7 @@ export class Stage {
     this.state = after;
     this.pressure(after);
     let end = now;
+    let spare = 0;
 
     events.forEach((e, i) => {
       if (e.type === 'stick') {
@@ -203,6 +215,7 @@ export class Stage {
         const when = Math.max(p.busy + gap + first, this.openAt(e.cell) + T.open);
         p.busy = when;
         const n = p.ticks++;
+        const { shapes } = p;
         this.gone[e.cell] = when;
         this.at(when - T.bean, () => this.throwBean(p, e.cell, e.chain > 0));
         this.at(when, () => {
@@ -212,10 +225,12 @@ export class Stage {
           p.el.classList.add('kick');
           this.sound.tick(n, e.chain);
           this.drop(e.cell, e.chain > 0);
+          if (e.chain) for (const k of shapes) this.fx.shape(k, this.centre(e.cell).x, this.centre(e.cell).y, this.size);
         });
         end = Math.max(end, when);
       } else if (e.type === 'burn') {
-        const when = Math.max(this.gone[e.from]! + T.burn + T.spread * (i % 4), now);
+        const far = Math.max(Math.abs((e.cell % after.cols) - (e.from % after.cols)), Math.abs(Math.floor(e.cell / after.cols) - Math.floor(e.from / after.cols)));
+        const when = this.gone[e.from]! + (after.mode === 'shape' ? T.step * (far + 0.6) : T.burn + T.spread * (i % 4));
         this.gone[e.cell] = when;
         this.at(when, () => {
           this.sound.crackle();
@@ -245,10 +260,20 @@ export class Stage {
             p.el.classList.remove('waiting');
           });
         } else {
-          const when = Math.max(p.busy + 60, open + 30, e.chain > 1 ? this.lastFire + T.between : 0);
+          const when = Math.max(p.busy + 60, open + 30, e.chain > 1 ? this.lastFire + (this.lastPair ? T.afterPair : T.between) : 0);
+          const pair = e.shapes.length > 1;
           this.lastFire = when;
-          p.busy = when + T.catch;
-          this.at(when, () => this.ignite(p, e.chain));
+          this.lastPair = pair;
+          p.shapes = after.mode === 'shape' ? e.shapes : [];
+          p.busy = when + (pair ? T.merge : T.catch);
+          if (pair) {
+            const a = this.slotAt[this.slotOf.get(e.by!)!]!;
+            const b = this.slotAt[p.slot]!;
+            this.at(when - T.pass, () => {
+              for (let k = 0; k < 3; k++) this.fx.bean(a.x, a.y - 18, b.x, b.y - 18, T.pass + k * 25, true);
+            });
+          }
+          this.at(when, () => this.ignite(p, e.chain, e.shapes));
         }
         end = Math.max(end, p.busy);
       } else if (e.type === 'leave') {
@@ -257,6 +282,15 @@ export class Stage {
         // Leftover share goes as soon as the last tag of its colour is off the house.
         const when = Math.max(p.busy, e.spare ? end : 0) + T.leave;
         this.at(when, () => this.leave(p));
+      } else if (e.type === 'discard') {
+        // Its colour is gone in the engine; on screen it goes when the last such tag does.
+        const when = this.gone.reduce((a, t, c) => (t !== Infinity && after.def.rows.join('')[c] === String(e.kind) ? Math.max(a, t) : a), now) + 160 + 90 * spare;
+        const n = spare++;
+        this.at(when, () => {
+          this.sound.spare(n);
+          this.release(e.lane, talisman(e.kind, e.share, after.mode));
+        });
+        end = Math.max(end, when);
       } else if (e.type === 'win' || e.type === 'lose') {
         const last = this.gone.reduce((a, b) => (b === Infinity ? a : Math.max(a, b)), end);
         this.at(last + T.end, () => done(e.type === 'win' ? 'won' : 'lost'));
@@ -328,14 +362,20 @@ export class Stage {
     ).onfinish = () => el.remove();
   }
 
-  private ignite(p: Paper, chain: number): void {
-    const c = Math.min(chain, 5);
+  private ignite(p: Paper, chain: number, shapes: Kind[]): void {
+    const pair = shapes.length > 1;
+    const c = Math.min(chain + (pair ? 1.5 : 0), 6);
     const { x, y } = this.slotAt[p.slot]!;
     p.smoking = false;
     p.el.classList.remove('waiting');
     p.el.classList.add('fire');
     p.el.animate([{ transform: 'scale(1)' }, { transform: `scale(${1.3 + c * 0.06}) rotate(-4deg)`, offset: 0.35 }, { transform: 'scale(1.06)' }], { duration: 300, easing: 'ease-out' });
     this.sound.ignite(chain);
+    if (pair) {
+      this.sound.merge();
+      this.fx.ring(x, y, 190, 620);
+      this.fx.ring(x, y, 120, 460, '#fff');
+    }
     buzz(c === 1 ? 30 : [35, 30, 35 + c * 15]);
     this.fx.glow(x, y, 90 + c * 30, 420);
     this.fx.ring(x, y, 70 + c * 34, 420);
@@ -345,11 +385,30 @@ export class Stage {
     this.flash.animate([{ opacity: 0 }, { opacity: Math.min(1, 0.4 + c * 0.16), offset: 0.2 }, { opacity: 0 }], { duration: 340 + c * 60, easing: 'ease-out' });
     const push = c * 1.8;
     this.board.animate([{ transform: 'none' }, { transform: `translate(${-push}px,${push * 0.6}px)` }, { transform: `translate(${push}px,${-push * 0.6}px)` }, { transform: `translate(${-push * 0.5}px,0)` }, { transform: 'none' }], { duration: 170 + c * 45 });
-    if (chain > 1) {
+    if (pair) this.name(shapes, chain);
+    else if (chain > 1) {
       const text = h('b', { style: `--s:${1 + Math.min(chain - 2, 4) * 0.17}` }, S.chain(chain));
       this.callout.replaceChildren(text);
       text.animate([{ transform: 'scale(.4) rotate(-9deg)', opacity: 0 }, { transform: 'scale(1.2) rotate(-4deg)', opacity: 1, offset: 0.16 }, { transform: 'scale(1) rotate(-4deg)', opacity: 1, offset: 0.7 }, { transform: 'translateY(-22px) rotate(-4deg)', opacity: 0 }], { duration: 950, fill: 'forwards' }).onfinish = () => text.remove();
     }
+  }
+
+  /** The two shapes slide into one, and the pair is called by its name. */
+  private name(shapes: Kind[], chain: number): void {
+    const [own, other] = shapes as [Kind, Kind];
+    const left = h('span.pic', { svg: pictogram([other]) });
+    const right = h('span.pic', { svg: pictogram([own]) });
+    const both = h('span.pic', { svg: pictogram([other, own]) });
+    const word = h('b', null, pairName(shapes));
+    const el = h('div.pair', null, h('span.merge', null, left, right, both), h('span.word', null, word, chain > 1 ? h('small', null, S.chain(chain)) : null));
+    this.callout.replaceChildren(el);
+    const slide = (one: HTMLElement, x: number) =>
+      one.animate([{ transform: `translateX(${x}px)`, opacity: 0 }, { transform: `translateX(${x}px)`, opacity: 1, offset: 0.15 }, { transform: `translateX(${x}px)`, opacity: 1, offset: 0.55 }, { transform: 'none', opacity: 1, offset: 0.97 }, { transform: 'none', opacity: 0 }], { duration: 420, fill: 'both', easing: 'ease-in' });
+    slide(left, -32);
+    slide(right, 34);
+    both.animate([{ transform: 'scale(.6)', opacity: 0 }, { transform: 'scale(1.35)', opacity: 1, offset: 0.4 }, { transform: 'none', opacity: 1 }], { duration: 260, delay: 390, fill: 'both' });
+    word.parentElement!.animate([{ transform: 'scale(.5)', opacity: 0 }, { transform: 'scale(1.18) rotate(-3deg)', opacity: 1, offset: 0.5 }, { transform: 'rotate(-3deg)', opacity: 1 }], { duration: 240, delay: 320, fill: 'both' });
+    el.animate([{ opacity: 1 }, { opacity: 1, offset: 0.82 }, { opacity: 0 }], { duration: 1600, fill: 'forwards' }).onfinish = () => el.remove();
   }
 
   private leave(p: Paper): void {

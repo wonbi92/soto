@@ -8,6 +8,29 @@ import { S } from './strings';
 export class Lanes {
   readonly el = h('div.lanes');
 
+  /** Lets a talisman go that nobody needs any more. */
+  release(lane: number, paper: HTMLElement): void {
+    const from = this.el.children[lane]?.firstElementChild?.getBoundingClientRect();
+    if (!from) return;
+    // Beside the lanes, not in them: the next tap redraws those.
+    const layer = this.el.parentElement!;
+    const home = layer.getBoundingClientRect();
+    paper.classList.add('spare');
+    paper.style.left = `${from.left - home.left + from.width / 2 - 31}px`;
+    paper.style.top = `${from.top - home.top + 8}px`;
+    layer.append(paper);
+    const side = lane - 1 || (Math.random() < 0.5 ? -0.6 : 0.6);
+    paper.animate(
+      [
+        { transform: 'scale(1.08)', opacity: 1 },
+        { transform: `translate(${side * 14}px,-34px) rotate(${side * 9}deg)`, opacity: 1, offset: 0.35 },
+        { transform: `translate(${side * -8}px,-74px) rotate(${side * -12}deg)`, opacity: 0.85, offset: 0.7 },
+        { transform: `translate(${side * 22}px,-120px) rotate(${side * 14}deg) scale(.8)`, opacity: 0 },
+      ],
+      { duration: 780, easing: 'ease-out', fill: 'forwards' },
+    ).onfinish = () => paper.remove();
+  }
+
   constructor(private readonly tapped: (lane: number, from: DOMRect) => void) {}
 
   show(state: GameState, moved: number | null, hint: number | null): void {
@@ -20,7 +43,7 @@ export class Lanes {
         const gone = (kind: Kind) => !state.tags.includes(kind);
         if (!head) return h('div.lane', null, h('div.head.none'));
         const wait = !gone(head.kind) && !reaches(state, head.kind);
-        const paper = talisman(head.kind, head.share, gone(head.kind) ? '.spent' : '');
+        const paper = talisman(head.kind, head.share, state.mode);
         const button = h('button.head', { type: 'button', 'data-lane': i, 'aria-label': `${S.kinds[head.kind]} ${head.share}` }, paper, wait ? h('span.wisp', { svg: SMOKE }) : null);
         const go = (): void => this.tapped(i, paper.getBoundingClientRect());
         if (open) {

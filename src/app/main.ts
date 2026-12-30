@@ -1,6 +1,6 @@
 import './style.css';
 import { LEVELS, STRONG } from '../content';
-import { createGame, replay, SLOTS, step, type GameEvent, type GameState } from '../core';
+import { createGame, replay, saved, SLOTS, step, type GameEvent, type GameState, type Mode } from '../core';
 import { Sound } from './audio';
 import { button, h } from './dom';
 import { Fx } from './fx';
@@ -16,8 +16,8 @@ const HELP = 3;
 const root = document.getElementById('app')!;
 const sound = new Sound();
 const fx = new Fx();
-const stage = new Stage(root, fx, sound);
 const lanes = new Lanes(tap);
+const stage = new Stage(root, fx, sound, (lane, paper) => lanes.release(lane, paper));
 const panel = h('div.panel', { hidden: true });
 const sheet = h('div.sheet', { hidden: true });
 const hud = h('header.hud');
@@ -32,19 +32,20 @@ let state: GameState;
 let fires = { n: 0, best: 0 };
 sound.muted = !save.sound;
 
-const lossKey = (): string => `${save.fire ? 'on' : 'off'}-${save.level}`;
-const helped = (): boolean => (save.losses[lossKey()] ?? 0) >= HELP;
+/** Losses, the rewind and the best are kept per mode and level. */
+const here = (): string => `${save.mode}-${save.level}`;
+const helped = (): boolean => (save.losses[here()] ?? 0) >= HELP;
 const lights = (): number => Math.max(0, ...save.cleared);
 const store = (): void => {
   save.taps = state.taps;
-  save.rewound = state.rewound;
+  if (state.rewound && state.status !== 'won') save.rewound[here()] = true;
   writeSave(save);
 };
 
 /** Opens a level: from the start, or where the taps say. */
-function open(level: number, taps: number[] = [], rewound = false, enter = true): void {
+function open(level: number, taps: number[] = [], enter = true): void {
   save.level = level;
-  const start = createGame(LEVELS[level - 1]!, { fire: save.fire, slots: helped() ? SLOTS + 1 : SLOTS, rewound });
+  const start = createGame(LEVELS[level - 1]!, { mode: save.mode, slots: helped() ? SLOTS + 1 : SLOTS, rewound: save.rewound[here()] ?? false });
   state = replay(start, taps);
   fires = { n: 0, best: 0 };
   store();
@@ -79,9 +80,11 @@ function tap(lane: number, from: DOMRect): void {
   if (state.status === 'won') {
     // Settled now, not when the last tag has landed: closing the page mid-animation loses nothing.
     if (!save.cleared.includes(state.def.id)) save.cleared.push(state.def.id);
-    delete save.losses[lossKey()];
+    delete save.losses[here()];
+    delete save.rewound[here()];
+    save.best[here()] = Math.max(save.best[here()] ?? 0, saved(state));
     if (state.def.id === LEVELS.length) save.card = true;
-  } else if (state.status === 'lost') save.losses[lossKey()] = (save.losses[lossKey()] ?? 0) + 1;
+  } else if (state.status === 'lost') save.losses[here()] = (save.losses[here()] ?? 0) + 1;
   store();
   lanes.show(state, lane, null);
   play(result.events, from);
@@ -110,6 +113,7 @@ function won(of: GameState): void {
     dots(n),
     h('h2', null, S.won[n - 1]),
     fires.n ? h('p.fires', null, h('i', { svg: FLAME }), S.fires(fires.n, fires.best)) : null,
+    save.mode !== 'off' && save.best[here()] ? h('p.saved', null, S.saved(saved(state), save.best[here()]!)) : null,
     button('go', STRONG.has(n + 1) ? S.nextStrong : S.next, () => open(n + 1)),
   );
 }
@@ -124,7 +128,7 @@ function lost(fanfare: boolean): void {
     help ? h('p.help', null, h('i', { svg: MAGPIE }), S.magpie) : h('p', null, state.slots.length > SLOTS ? S.lostNote5 : S.lostNote),
     state.rewound ? null : button('go.soft', h('span', null, S.rewind, h('small', null, S.rewindNote)), rewind),
     button(`go${state.rewound || help ? '' : '.plain'}`, S.retry, () => {
-      open(state.def.id, [], state.rewound);
+      open(state.def.id);
     }),
   );
 }
@@ -161,7 +165,7 @@ function finale(of: GameState): void {
     stage.slots.replaceChildren();
     stage.papers.replaceChildren(card());
     sound.thud();
-    cover(dots(12), h('h2', null, S.finale), h('p', null, S.finaleNote), button('go', S.pick, openSheet));
+    cover(dots(12), h('h2', null, S.finale), h('p', null, S.finaleNote), save.best[here()] ? h('p.saved', null, S.saved(saved(state), save.best[here()]!)) : null, button('go', S.pick, openSheet));
   }, 4300);
 }
 const buzz2 = (): void => void navigator.vibrate?.([15, 60, 15, 60, 40]);
@@ -173,8 +177,8 @@ function drawHud(): void {
     h('b.level', null, S.level(id)),
     ...(STRONG.has(id) ? [h('span.strong', null, S.strong)] : []),
     h('span.space'),
-    button(`mode${save.fire ? '.lit' : ''}`, h('span', null, h('i', { svg: FLAME }), save.fire ? S.fireOn : S.fireOff), openSheet, { 'aria-label': S.fireRule }),
-    icon(RESTART, S.restart, () => open(state.def.id, [], state.rewound)),
+    button(`mode${save.mode === 'off' ? '' : '.lit'}`, h('span', null, h('i', { svg: FLAME }), S.modes[save.mode]), openSheet, { 'aria-label': S.fireRule }),
+    icon(RESTART, S.restart, () => open(state.def.id)),
     icon(save.sound ? SPEAKER : MUTED, S.sound, () => setSound(!save.sound)),
     icon(GEAR, S.settings, openSheet),
   );
@@ -189,14 +193,14 @@ function setSound(on: boolean): void {
   drawHud();
 }
 
-function setFire(on: boolean): void {
-  if (on === save.fire) return;
-  save.fire = on;
+function setMode(mode: Mode): void {
+  if (mode === save.mode) return;
+  save.mode = mode;
   open(state.def.id);
 }
 
 function openSheet(): void {
-  const choice = (on: boolean) => button(`choice${save.fire === on ? '.chosen' : ''}`, on ? S.on : S.off, () => setFire(on), { 'data-fire': on ? 'on' : 'off', 'aria-pressed': String(save.fire === on) });
+  const choice = (mode: Mode) => button(`choice${save.mode === mode ? '.chosen' : ''}`, S.modes[mode], () => setMode(mode), { 'data-mode': mode, 'aria-pressed': String(save.mode === mode) });
   const reach = Math.min(LEVELS.length, lights() + 1);
   let sure = false;
   const wipe = button('quiet', S.wipe, () => {
@@ -205,7 +209,7 @@ function openSheet(): void {
       wipe.textContent = S.wipeSure;
       return;
     }
-    save = { ...fresh(), sound: save.sound, fire: save.fire };
+    save = { ...fresh(), sound: save.sound, mode: save.mode };
     open(1);
   });
   const close = (): void => void (sheet.hidden = true);
@@ -214,8 +218,9 @@ function openSheet(): void {
     h(
       'div.box',
       null,
-      h('div.row', null, h('h2', null, S.fireRule), h('div.choices', null, choice(true), choice(false))),
-      h('p', null, save.fire ? S.fireOnNote : S.fireOffNote),
+      h('h2', null, S.fireRule),
+      h('div.choices', null, choice('off'), choice('plain'), choice('shape')),
+      h('p', null, S.modeNotes[save.mode]),
       h('p.note', null, S.switchNote),
       h('h2', null, S.pick),
       h(
@@ -238,7 +243,7 @@ document.addEventListener('contextmenu', (e) => e.preventDefault());
 
 const resume = save.level >= 1 && save.level <= LEVELS.length ? save : fresh();
 {
-  open(resume.level, resume.taps, resume.rewound);
+  open(resume.level, resume.taps);
   // Closed between winning and the next level: go on from there.
   if (state!.status === 'won') open(Math.min(LEVELS.length, resume.level + 1));
 }

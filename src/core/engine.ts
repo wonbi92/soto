@@ -1,7 +1,13 @@
-import type { Action, GameEvent, GameState, Kind, LevelDef, StepResult, Stuck, Unit } from './types';
+import { burnCells } from './shapes';
+import type { Action, GameEvent, GameState, Kind, LevelDef, Mode, StepResult, Stuck, Unit } from './types';
 
 export const SLOTS = 4;
 export const REWIND = 3;
+/** Everybody's fire in plain mode: the four direct neighbours. */
+const PLAIN: Kind = 3;
+
+/** Talismans that never had to be played. Meaningful once the level is won. */
+export const saved = (s: GameState): number => s.def.lanes.join(' ').split(' ').filter(Boolean).length - s.taps.length;
 
 const parseLane = (lane: string): Unit[] =>
   lane.split(' ').filter(Boolean).map((u) => {
@@ -9,10 +15,10 @@ const parseLane = (lane: string): Unit[] =>
     return { kind: kind as Kind, share: share! };
   });
 
-export function createGame(def: LevelDef, options: { fire?: boolean; slots?: number; rewound?: boolean } = {}): GameState {
+export function createGame(def: LevelDef, options: { mode?: Mode; slots?: number; rewound?: boolean } = {}): GameState {
   return {
     def,
-    fire: options.fire ?? true,
+    mode: options.mode ?? 'shape',
     cols: def.rows[0]!.length,
     tags: [...def.rows.join('')].map((c) => (c === '.' ? null : (Number(c) as Kind))),
     lanes: def.lanes.map(parseLane),
@@ -34,8 +40,8 @@ export function neighbours(cell: number, cols: number, count: number): number[] 
 }
 
 /**
- * A tag is exposed when open air touches one of its sides. Levels have no closed holes and tags only ever go
- * next to open air, so all open air is always connected to the outside.
+ * A tag is exposed when open air touches one of its sides. A hole burnt in the middle of the house counts as
+ * open air like any other: what can be seen to be bare is bare.
  */
 export function isExposed(state: Pick<GameState, 'tags' | 'cols'>, cell: number): boolean {
   if (state.tags[cell] == null) return false;
@@ -81,19 +87,27 @@ function tap(before: GameState, lane: number): StepResult {
   s.slots[slot] = played;
   events.push({ type: 'stick', who: played.id, lane, slot, kind: unit.kind, share: unit.share });
 
+  const lit = new Map<number, Kind>();
+  /** Which talisman's removal uncovered a cell in this tap, in the order it happened. */
+  const opened = new Map<number, number>();
+  const remove = (cell: number, who: number): void => {
+    s.tags[cell] = null;
+    for (const n of neighbours(cell, s.cols, s.tags.length)) if (s.tags[n] !== null && !opened.has(n) && !isExposed(before, n)) opened.set(n, who);
+  };
+
   /** Takes tags off until the share is spent or nothing is in reach. On fire, whatever touches a removed tag burns, at no cost. */
-  const run = (t: Stuck, chain: number): void => {
+  const run = (t: Stuck, chain: number, shapes: Kind[]): void => {
     let last: number | null = null;
     while (t.left > 0) {
       const cell = nextTag(s, t.kind, last);
       if (cell === null) return;
-      s.tags[cell] = null;
+      remove(cell, t.id);
       t.left--;
       events.push({ type: 'hit', who: t.id, cell, left: t.left, chain });
       if (chain)
-        for (const n of neighbours(cell, s.cols, s.tags.length))
+        for (const n of burnCells(cell, shapes, s.cols, s.tags.length))
           if (s.tags[n] !== null) {
-            s.tags[n] = null;
+            remove(n, t.id);
             events.push({ type: 'burn', who: t.id, cell: n, from: cell, chain });
           }
       last = cell;
@@ -108,7 +122,7 @@ function tap(before: GameState, lane: number): StepResult {
   };
   const waiting = (): Stuck[] => s.slots.filter((t) => t !== null).sort((a, b) => a.id - b.id);
 
-  run(played, 0);
+  run(played, 0, []);
   sweep();
   if (s.slots[slot] === played) events.push({ type: 'wait', who: played.id });
 
@@ -116,11 +130,32 @@ function tap(before: GameState, lane: number): StepResult {
   for (let chain = 1; ; chain++) {
     const t = waiting().find((w) => reaches(s, w.kind));
     if (!t) break;
-    events.push(s.fire ? { type: 'ignite', who: t.id, chain } : { type: 'resume', who: t.id });
-    run(t, s.fire ? chain : 0);
+    if (s.mode === 'off') {
+      events.push({ type: 'resume', who: t.id });
+      run(t, 0, []);
+    } else {
+      // What uncovered its colour first decides who lit it. Only a talisman that was itself on fire passes its own shape on.
+      const cell = [...opened.keys()].find((c) => s.tags[c] === t.kind);
+      const by = cell === undefined ? null : opened.get(cell)!;
+      const from = by === null ? undefined : lit.get(by);
+      const shapes: Kind[] = s.mode === 'plain' ? [PLAIN] : from === undefined || from === t.kind ? [t.kind] : [t.kind, from];
+      events.push({ type: 'ignite', who: t.id, chain, shapes, by: from === undefined ? null : by });
+      lit.set(t.id, t.kind);
+      run(t, chain, shapes);
+    }
     sweep();
     if (s.slots.includes(t)) events.push({ type: 'wait', who: t.id });
   }
+
+  // A talisman nobody needs any more never costs a tap.
+  s.lanes = s.lanes.map((units, i) => {
+    let rest = units;
+    while (rest[0] && !s.tags.includes(rest[0].kind)) {
+      events.push({ type: 'discard', lane: i, kind: rest[0].kind, share: rest[0].share });
+      rest = rest.slice(1);
+    }
+    return rest;
+  });
 
   if (s.tags.every((t) => t === null)) {
     s.status = 'won';
@@ -138,7 +173,7 @@ export function replay(start: GameState, taps: readonly number[]): GameState {
 
 function rewind(state: GameState): StepResult {
   if (state.status !== 'lost' || state.rewound) return { state, events: [], error: 'no-rewind' };
-  const start = createGame(state.def, { fire: state.fire, slots: state.slots.length, rewound: true });
+  const start = createGame(state.def, { mode: state.mode, slots: state.slots.length, rewound: true });
   const taps = state.taps.slice(0, -REWIND);
   return { state: replay(start, taps), events: [{ type: 'rewind', taps: state.taps.length - taps.length }] };
 }

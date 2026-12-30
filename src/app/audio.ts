@@ -136,6 +136,16 @@ export class Sound {
     for (const [i, s] of [0, 2, 3].entries()) this.tone({ f: pitch(s + (c - 1) * 2, 262), dur: 0.5 + c * 0.07, gain: 0.1 + c * 0.012, at: 0.05 + i * 0.025 });
     if (c > 1) this.tone({ f: pitch(5 + (c - 1) * 2, 262), type: 'sine', dur: 0.7, gain: 0.12, at: 0.13 });
   }
+  /** Two fires become one: two bells a fifth apart that slide together, over the ignition. */
+  merge(): void {
+    this.tone({ f: 523, to: 784, type: 'sine', dur: 0.2, gain: 0.16 });
+    this.tone({ f: 1175, to: 784, type: 'sine', dur: 0.2, gain: 0.12 });
+    [784, 1175, 1568].forEach((f, i) => this.tone({ f, dur: 0.6 - i * 0.1, gain: 0.13, at: 0.2 }));
+  }
+  /** The `n`-th talisman that was never needed goes away. */
+  spare(n: number): void {
+    this.tone({ f: pitch(5 + Math.min(n, 9), 392), type: 'sine', dur: 0.25, gain: 0.12 });
+  }
   /** The house gets one light brighter. */
   light(): void {
     [0, 2, 3, 5, 7].forEach((s, i) => {

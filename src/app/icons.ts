@@ -1,3 +1,5 @@
+import { SHAPES, type Kind } from '../core';
+
 const svg = (body: string, box = '0 0 24 24'): string => `<svg viewBox="${box}" aria-hidden="true">${body}</svg>`;
 
 /** One glyph per luck, so colours also differ by shape. */
@@ -19,6 +21,13 @@ export const FLAME = svg('<path d="M12.500 1.500c1 4-4.500 6.500-5.800 11C5.500 
 export const SMOKE = svg('<path d="M6 21c-3-3 2.500-5 0-8.500S7 7 5.500 4M12 21c-3-3.500 2.500-6 0-10s1.500-5 .5-8M18.500 21c-3-3 2.500-5 0-8.500S19.500 7 18 4" fill="none" stroke="currentColor" stroke-width="2.200" stroke-linecap="round"/>');
 /** An invented brush flourish: a roof stroke over a drop. Not a copy of any real talisman. */
 export const BRUSH = svg('<path d="M4 7c6-4 26-4 32 0M20 4v7M12 11c3 2 13 2 16 0" fill="none" stroke="#b3261e" stroke-width="2.600" stroke-linecap="round"/>', '0 0 40 14');
+
+const COLOURS = ['#d6447a', '#c9720c', '#2a6fd0', '#4f8f1c', '#7a48cc'];
+/** Where a fire reaches, on a 5×5 field around the tag it takes off. Two lucks are drawn in their own colours. */
+export const pictogram = (kinds: readonly Kind[]): string => {
+  const box = (x: number, y: number, fill: string, r = 1.1) => `<rect x="${10.4 + x * 5}" y="${10.4 + y * 5}" width="4.300" height="4.300" rx="${r}" fill="${fill}"/>`;
+  return svg(kinds.flatMap((k) => SHAPES[k].map(([x, y]) => box(x, y, COLOURS[k]!))).join('') + box(0, 0, '#5a1410', 2.2), '0 0 25 25');
+};
 
 export const MAGPIE = svg(
   '<path d="M4 30c10-2 18-6 24-14l7 5C30 31 18 35 4 30z" fill="#1d2b55"/><path d="M24 17c2-9 9-14 17-12 6 1.500 9 6 8 12-1.500 9-9 14-17 13-6-.8-9-6-8-13z" fill="#15182b"/><path d="M30 20c5-2 12-1 17 1-2 7-8 11-14 9-4-1-5-6-3-10z" fill="#f4f1e8"/><circle cx="43" cy="10.500" r="1.700" fill="#fff"/><path d="M49 10l9 2-9 3.500z" fill="#3a3f5c"/><path d="M34 30v6M40 29v7" stroke="#3a3f5c" stroke-width="2" stroke-linecap="round"/>',

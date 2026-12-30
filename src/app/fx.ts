@@ -1,5 +1,7 @@
+import { SHAPES, type Kind } from '../core';
+
 /** Everything loose in the air — beans, crumbs, sparks, flames, smoke — on one canvas above the page. */
-type Shape = 'bean' | 'crumb' | 'spark' | 'flame' | 'smoke' | 'glow' | 'ring';
+type Shape = 'bean' | 'crumb' | 'spark' | 'flame' | 'smoke' | 'glow' | 'ring' | 'ray';
 
 interface Bit {
   shape: Shape;
@@ -13,6 +15,8 @@ interface Bit {
   turn: number; spin: number;
   /** Beans fly to a point instead of drifting. */
   to?: { x: number; y: number; bend: number };
+  /** Rays shoot this far and carry a head of this size. */
+  reach?: { x: number; y: number; head: number };
 }
 
 const TAU = Math.PI * 2;
@@ -77,8 +81,28 @@ export class Fx {
   glow(x: number, y: number, size: number, ms: number): void {
     this.add('glow', x, y, ms, size, { grow: size * 0.5 });
   }
-  ring(x: number, y: number, size: number, ms: number): void {
-    this.add('ring', x, y, ms, size, { colour: '#ffd98a' });
+  ring(x: number, y: number, size: number, ms: number, colour = '#ffd98a'): void {
+    this.add('ring', x, y, ms, size, { colour });
+  }
+  private ray(x: number, y: number, dx: number, dy: number, width: number, head: number, colour: string, ms: number): void {
+    this.add('ray', x, y, ms, width, { colour, reach: { x: dx, y: dy, head } });
+  }
+  /** The way a luck's fire moves out of the tag it took: always its full shape, whatever is left there to burn. */
+  shape(kind: Kind, x: number, y: number, cell: number): void {
+    if (kind === 1) {
+      // A coin rolls off each way along the row.
+      for (const d of [-1, 1]) this.ray(x, y, d * cell * 2.6, 0, cell * 0.3, cell * 0.34, '#ffc53d', 330);
+    } else if (kind === 2) {
+      // One long brush stroke, up and down.
+      for (const d of [-1, 1]) this.ray(x, y, 0, d * cell * 2.6, cell * 0.42, 0, '#9fd0ff', 330);
+    } else if (kind === 0) {
+      for (const [dx, dy] of SHAPES[0]) this.ray(x, y, dx * cell * 1.5, dy * cell * 1.5, cell * 0.13, cell * 0.17, '#ff9ec2', 300);
+    } else if (kind === 3) {
+      for (const [dx, dy] of SHAPES[3]) this.ray(x, y, dx * cell * 1.4, dy * cell * 1.4, cell * 0.3, cell * 0.22, '#b6f06a', 340);
+    } else {
+      this.ring(x, y, cell * 2.6, 340, '#d9b8ff');
+      for (const [dx, dy] of SHAPES[4]) this.add('spark', x + dx * cell, y + dy * cell, 260, 2.6, { colour: '#ffe9a8', vx: dx * 40, vy: dy * 40 });
+    }
   }
   clear(): void {
     this.bits = [];
@@ -135,6 +159,29 @@ export class Fx {
         ctx.moveTo(b.x, b.y);
         ctx.lineTo(b.x - b.vx * 0.035, b.y - b.vy * 0.035);
         ctx.stroke();
+      } else if (b.shape === 'ray') {
+        const { x, y, head } = b.reach!;
+        const tip = 1 - (1 - Math.min(1, p * 1.9)) ** 2;
+        const tail = Math.max(0, p * 1.7 - 0.7);
+        ctx.globalAlpha = Math.min(1, fade * 1.8);
+        ctx.lineCap = 'round';
+        for (const [width, colour] of [[size * 1.9, 'rgba(255,120,40,.45)'], [size, b.colour]] as const) {
+          ctx.strokeStyle = colour;
+          ctx.lineWidth = width;
+          ctx.beginPath();
+          ctx.moveTo(b.x + x * tail, b.y + y * tail);
+          ctx.lineTo(b.x + x * tip, b.y + y * tip);
+          ctx.stroke();
+        }
+        if (head) {
+          ctx.fillStyle = b.colour;
+          ctx.strokeStyle = '#fff6d8';
+          ctx.lineWidth = 1.5;
+          ctx.beginPath();
+          ctx.arc(b.x + x * tip, b.y + y * tip, head, 0, TAU);
+          ctx.fill();
+          ctx.stroke();
+        }
       } else if (b.shape === 'ring') {
         ctx.globalAlpha = fade * 0.8;
         ctx.strokeStyle = b.colour;

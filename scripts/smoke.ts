@@ -8,15 +8,15 @@ import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { LEVELS } from '../src/content';
+import { LEVELS, pairName } from '../src/content';
 import { createGame, step, type GameEvent, type GameState } from '../src/core';
-import { bold, movesOf, solve } from './bot';
+import { bold, duo, movesOf, pairsOf, solve } from './bot';
 
 const { chromium } = createRequire(import.meta.url)('playwright');
 const SHOTS = process.env.SMOKE_SHOTS ?? mkdtempSync(join(tmpdir(), 'soto-smoke-'));
 mkdirSync(SHOTS, { recursive: true });
 const PAGE = pathToFileURL(resolve('dist/artifact/index.html')).href;
-const KEY = 'aekmagi-fire-1';
+const KEY = 'aekmagi-fire-2';
 const problems: string[] = [];
 const ok = (text: string) => console.log(`ok · ${text}`);
 const game = (id: number, options = {}) => createGame(LEVELS[id - 1]!, options);
@@ -148,6 +148,33 @@ for (const [width, height] of [[390, 844], [360, 640]] as const) {
   assert.equal((await phone.state()).def.id, 2);
   ok(`${width}: level 1 won with overlapping taps, level 2 opens with one tap`);
 
+  // The first pair a careful player can plan: two parked on level 4, one lights the other.
+  {
+    await phone.start(4);
+    let s = game(4);
+    for (const lane of duo(s).order) {
+      const r = step(s, { type: 'tap', lane });
+      const [pair] = pairsOf(r.events);
+      if (!pair) {
+        s = (await phone.play(s, [lane], 40)).state;
+        continue;
+      }
+      await phone.settled(s);
+      await phone.shot('06-before-pair');
+      const frames = await phone.film(async () => {
+        await phone.play(s, [lane], 0);
+        await phone.page.waitForSelector('.pair');
+        await phone.wait(450);
+        assert.equal(await phone.page.locator('.pair b').textContent(), pairName(pair));
+        await phone.idle();
+        await phone.wait(400);
+      });
+      await sheet(browser, frames, `${width}-07-pair-sheet.png`);
+      ok(`${width}: ${pairName(pair)} on level 4 (${Math.round(frames.at(-1)!.at - frames[0]!.at)} ms)`);
+      break;
+    }
+  }
+
   await phone.start(3);
   await phone.shot('04-level3');
   won = await phone.play(game(3), bold(game(3)).order, 700);
@@ -170,7 +197,7 @@ for (const [width, height] of [[390, 844], [360, 640]] as const) {
     await phone.shot('05-level12');
     const before = await phone.play(game(12), order.slice(0, best.at), 40);
     await phone.settled(before.state);
-    await phone.shot('06-before-chain');
+    await phone.shot('18-before-chain');
     let after!: { state: GameState; events: GameEvent[] };
     const frames = await phone.film(async () => {
       after = await phone.play(before.state, [order[best.at]!], 0);
@@ -178,7 +205,7 @@ for (const [width, height] of [[390, 844], [360, 640]] as const) {
       await phone.wait(250);
     });
     assert(after.events.some((e) => e.type === 'burn'));
-    await sheet(browser, frames, `${width}-07-chain-sheet.png`);
+    await sheet(browser, frames, `${width}-18-chain-sheet.png`);
     console.log(`     chain of ${best.n}: ${Math.round(frames.at(-1)!.at - frames[0]!.at)} ms, ${frames.length} frames`);
     if (after.state.status === 'playing') await phone.settled(after.state);
     ok(`${width}: a chain of ${best.n} on level 12, screen and engine agree`);
@@ -222,20 +249,48 @@ for (const [width, height] of [[390, 844], [360, 640]] as const) {
   await phone.shot('12-magpie-slot');
   ok(`${width}: lost, rewound three taps, survived a reload, lost, same layout, magpie after the third loss`);
 
-  // The comparison switch.
-  await phone.tap('.mode');
-  await phone.wait(300);
-  await phone.fits('settings');
-  await phone.shot('13-settings');
-  await phone.tap('[data-fire="off"]');
-  await phone.wait(500);
-  assert.equal((await phone.state()).fire, false);
-  assert.match(await phone.page.locator('.mode').textContent(), /불 끔/);
-  await phone.start(12, { fire: false });
-  const plain = await phone.play(game(12, { fire: false }), solve(game(12, { fire: false }))!, 90);
+  // The three-way switch; the other modes know nothing of the losses in this one.
+  for (const [mode, label] of [['plain', '불 켬'], ['off', '불 끔'], ['shape', '불 모양 켬']] as const) {
+    await phone.tap('.mode');
+    await phone.wait(300);
+    await phone.fits('settings');
+    if (mode === 'plain') await phone.shot('13-settings');
+    await phone.tap(`[data-mode="${mode}"]`);
+    await phone.wait(500);
+    const now = await phone.state();
+    assert.equal(now.mode, mode);
+    assert.equal(now.slots.length, mode === 'shape' ? 5 : 4);
+    assert.equal(now.rewound, mode === 'shape');
+    assert.equal((await phone.page.locator('.mode').textContent()).trim(), label);
+    assert.equal((await phone.page.locator('.head .pic').count()) > 0, mode === 'shape');
+  }
+  await phone.start(12, { mode: 'plain' });
+  await phone.play(game(12, { mode: 'plain' }), duo(game(12, { mode: 'plain' })).order.slice(0, 8), 200);
+  await phone.shot('13-plain');
+  await phone.start(12, { mode: 'off' });
+  const plain = await phone.play(game(12, { mode: 'off' }), solve(game(12, { mode: 'off' }))!, 90);
   assert.equal(await phone.page.locator('.stuck.fire').count(), 0);
   assert.equal(plain.state.status, 'won');
-  ok(`${width}: the same level with the fire rule off`);
+  ok(`${width}: three modes, each with its own losses and rewind`);
+
+  // A win that left talismans over, and the best of the mode.
+  await phone.start(9);
+  const thrifty = duo(game(9)).order;
+  await phone.play(game(9), thrifty.slice(0, -1), 40);
+  await phone.idle();
+  await phone.play(await phone.state(), thrifty.slice(-1), 0);
+  await phone.page.waitForSelector('.spare');
+  await phone.wait(260);
+  await phone.shot('19-spare');
+  await phone.page.waitForSelector('.panel .saved');
+  assert.match(await phone.page.locator('.panel .saved').textContent(), /부적 \d+장 아꼈어요/);
+  await phone.wait(700);
+  await phone.fits('win with savings');
+  await phone.shot('20-saved');
+  ok(`${width}: unneeded talismans leave by themselves and are counted`);
+
+  await phone.start(12);
+  await phone.play(game(12), duo(game(12)).order, 90);
 
   // The end of level 12: the kite and the card.
   await phone.page.waitForSelector('.kite:not([hidden])');
@@ -254,6 +309,14 @@ for (const [width, height] of [[390, 844], [360, 640]] as const) {
   await phone.shot('17-replay');
   ok(`${width}: the house is lit, the kite flies, the card is on the gate, every level can be replayed`);
 }
+
+// A save from the version before: it keeps what was cleared, starts the level over and gets the new mode.
+const old = await Phone.open(browser, 390, 844);
+await old.page.evaluate(`localStorage.clear(); localStorage.setItem('aekmagi-fire-1', JSON.stringify({ level: 6, taps: [0, 1], rewound: false, cleared: [1, 2, 3, 4, 5], losses: {}, fire: false, sound: true, card: false }))`);
+await old.page.reload();
+await old.wait(500);
+assert.deepEqual(await old.state(), game(6));
+ok('an old save moves over');
 
 // A host that forbids storage.
 const sealed = await Phone.open(browser, 390, 844, `Object.defineProperty(window, 'localStorage', { get() { throw new Error('denied'); } })`);
