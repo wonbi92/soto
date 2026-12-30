@@ -1,30 +1,31 @@
 import './style.css';
-import { LEVELS, STRONG } from '../content';
-import { createGame, replay, saved, SLOTS, step, type GameEvent, type GameState, type Mode } from '../core';
+import { LEVELS, PAIR_NAMES, STRONG } from '../content';
+import { createGame, lossOf, replay, saved, SLOTS, step, toBurn, type GameEvent, type GameState, type Kind } from '../core';
 import { Sound } from './audio';
 import { button, h } from './dom';
 import { Fx } from './fx';
-import { FLAME, GEAR, KITE, MAGPIE, MUTED, RESTART, SPEAKER } from './icons';
+import { FLAME, GEAR, KITE, MAGPIE, MUTED, pictogram, RESTART, SPEAKER } from './icons';
 import { Lanes } from './lanes';
 import { Stage } from './stage';
 import { fresh, loadSave, writeSave } from './store';
 import { S } from './strings';
+import { luck } from './strip';
 
-/** Losses on one level after which the magpie lends a slot. */
+/** Losses on one level after which the magpie helps: with a slot when they were full, with a talisman when those ran out. */
 const HELP = 3;
 
 const root = document.getElementById('app')!;
 const sound = new Sound();
 const fx = new Fx();
 const lanes = new Lanes(tap);
-const stage = new Stage(root, fx, sound, (lane, paper) => lanes.release(lane, paper));
+const stage = new Stage(root, fx, sound, (lane, paper) => lanes.release(lane, paper), showGoal);
 const panel = h('div.panel', { hidden: true });
 const sheet = h('div.sheet', { hidden: true });
 const hud = h('header.hud');
 const banner = h('div.banner', { hidden: true });
 const kite = h('div.kite', { svg: KITE, hidden: true });
 const controls = h('div.controls', null, lanes.el, panel);
-root.append(h('div.world', null, hud, stage.scene, stage.gate, controls), stage.flash, kite, fx.el, stage.callout, banner, sheet);
+root.append(h('div.world', null, hud, stage.scene, stage.strip.el, stage.gate, controls), stage.flash, kite, fx.el, banner, sheet);
 
 let save = loadSave();
 let state: GameState;
@@ -32,29 +33,31 @@ let state: GameState;
 let fires = { n: 0, best: 0 };
 sound.muted = !save.sound;
 
-/** Losses, the rewind and the best are kept per mode and level. */
-const here = (): string => `${save.mode}-${save.level}`;
-const helped = (): boolean => (save.losses[here()] ?? 0) >= HELP;
+const help = () => ((save.losses[save.level] ?? 0) >= HELP ? save.why[save.level] : undefined);
 const lights = (): number => Math.max(0, ...save.cleared);
 const store = (): void => {
   save.taps = state.taps;
-  if (state.rewound && state.status !== 'won') save.rewound[here()] = true;
+  save.slots = state.slots.length;
+  save.gift = state.gift;
+  if (state.rewound && state.status !== 'won') save.rewound[save.level] = true;
   writeSave(save);
 };
 
-/** Opens a level: from the start, or where the taps say. */
-function open(level: number, taps: number[] = [], enter = true): void {
+/** Opens a level from the start, or goes on with the one that was saved. */
+function open(level: number, resume = false): void {
   save.level = level;
-  const start = createGame(LEVELS[level - 1]!, { mode: save.mode, slots: helped() ? SLOTS + 1 : SLOTS, rewound: save.rewound[here()] ?? false });
-  state = replay(start, taps);
+  const { taps, slots, gift } = save;
+  const start = createGame(LEVELS[level - 1]!, { rewound: save.rewound[level] ?? false, ...(resume ? { slots, gift } : { slots: help() === 'full' ? SLOTS + 1 : SLOTS, gift: help() === 'out' }) });
+  state = resume ? replay(start, taps) : start;
   fires = { n: 0, best: 0 };
   store();
   panel.hidden = true;
   sheet.hidden = true;
   kite.hidden = true;
   controls.classList.remove('covered');
-  show(enter);
-  if (enter && STRONG.has(level) && !taps.length) announce();
+  show(!state.taps.length);
+  if (!state.taps.length && state.gift) announce(S.brought, null);
+  else if (!state.taps.length && STRONG.has(level)) announce(S.strong, S.strongNote);
   if (state.status === 'lost') lost(false);
 }
 
@@ -64,8 +67,8 @@ function show(enter: boolean, moved: number | null = null): void {
   stage.show(state, Math.min(lights(), state.def.id <= lights() ? state.def.id - 1 : 12), enter);
 }
 
-function announce(): void {
-  banner.replaceChildren(h('b', null, S.strong), h('span', null, S.strongNote));
+function announce(title: string, note: string | null): void {
+  banner.replaceChildren(h(note ? 'b' : 'b.long', null, title), note ? h('span', null, note) : '');
   banner.hidden = false;
   banner.animate([{ opacity: 0, transform: 'scale(1.5)' }, { opacity: 1, transform: 'none', offset: 0.12 }, { opacity: 1, transform: 'none', offset: 0.82 }, { opacity: 0, transform: 'none' }], { duration: 1700 }).onfinish = () => (banner.hidden = true);
 }
@@ -80,18 +83,30 @@ function tap(lane: number, from: DOMRect): void {
   if (state.status === 'won') {
     // Settled now, not when the last tag has landed: closing the page mid-animation loses nothing.
     if (!save.cleared.includes(state.def.id)) save.cleared.push(state.def.id);
-    delete save.losses[here()];
-    delete save.rewound[here()];
-    save.best[here()] = Math.max(save.best[here()] ?? 0, saved(state));
+    delete save.losses[save.level];
+    delete save.why[save.level];
+    delete save.rewound[save.level];
+    save.best[save.level] = Math.max(save.best[save.level] ?? 0, saved(state));
     if (state.def.id === LEVELS.length) save.card = true;
-  } else if (state.status === 'lost') save.losses[here()] = (save.losses[here()] ?? 0) + 1;
-  store();
+  } else if (state.status === 'lost') {
+    save.losses[save.level] = (save.losses[save.level] ?? 0) + 1;
+    save.why[save.level] = lossOf(state);
+  }
   lanes.show(state, lane, null);
   play(result.events, from);
+  store();
+}
+
+/** How often this fire has been seen before now. A pair seen once is in the notebook. */
+function sight(shapes: Kind[]): number {
+  const key = [...shapes].sort().join('');
+  const n = save.seen[key] ?? 0;
+  save.seen[key] = n + 1;
+  return n;
 }
 
 function play(events: GameEvent[], from: DOMRect): void {
-  stage.play(state, events, from, (outcome) => {
+  stage.play(state, events, from, sight, (outcome) => {
     if (outcome === 'lost') lost(true);
     else {
       stage.win();
@@ -113,7 +128,7 @@ function won(of: GameState): void {
     dots(n),
     h('h2', null, S.won[n - 1]),
     fires.n ? h('p.fires', null, h('i', { svg: FLAME }), S.fires(fires.n, fires.best)) : null,
-    save.mode !== 'off' && save.best[here()] ? h('p.saved', null, S.saved(saved(state), save.best[here()]!)) : null,
+    save.best[save.level] ? h('p.saved', null, S.saved(saved(state), save.best[save.level]!)) : null,
     button('go', STRONG.has(n + 1) ? S.nextStrong : S.next, () => open(n + 1)),
   );
 }
@@ -122,14 +137,19 @@ const dots = (n: number): HTMLElement => h('div.dots', null, ...LEVELS.map((l) =
 
 function lost(fanfare: boolean): void {
   if (fanfare) stage.lose();
-  const help = helped() && state.slots.length === SLOTS;
+  const why = lossOf(state);
+  // What the next try comes with; nothing new to say when it is the help just used.
+  const comes = help() && (why === 'full' ? state.slots.length === SLOTS : !state.gift);
   cover(
-    h('h2', null, S.lost),
-    help ? h('p.help', null, h('i', { svg: MAGPIE }), S.magpie) : h('p', null, state.slots.length > SLOTS ? S.lostNote5 : S.lostNote),
-    state.rewound ? null : button('go.soft', h('span', null, S.rewind, h('small', null, S.rewindNote)), rewind),
-    button(`go${state.rewound || help ? '' : '.plain'}`, S.retry, () => {
-      open(state.def.id);
-    }),
+    h('h2', null, S.lost[why]),
+    h('p', null, why === 'out' ? S.lostOut(toBurn(state)) : state.slots.length > SLOTS ? S.lostNote5 : S.lostNote),
+    comes ? h('p.help', null, h('i', { svg: MAGPIE }), S.magpie[why]) : null,
+    h(
+      'div.both',
+      null,
+      state.rewound ? null : button('go.soft', h('span', null, S.rewind, h('small', null, S.rewindNote)), rewind),
+      button(`go${state.rewound || comes ? '' : '.plain'}`, S.retry, () => open(state.def.id)),
+    ),
   );
 }
 
@@ -165,19 +185,29 @@ function finale(of: GameState): void {
     stage.slots.replaceChildren();
     stage.papers.replaceChildren(card());
     sound.thud();
-    cover(dots(12), h('h2', null, S.finale), h('p', null, S.finaleNote), save.best[here()] ? h('p.saved', null, S.saved(saved(state), save.best[here()]!)) : null, button('go', S.pick, openSheet));
+    cover(dots(12), h('h2', null, S.finale), h('p', null, S.finaleNote), save.best[save.level] ? h('p.saved', null, S.saved(saved(state), save.best[save.level]!)) : null, button('go', S.pick, openSheet));
   }, 4300);
 }
 const buzz2 = (): void => void navigator.vibrate?.([15, 60, 15, 60, 40]);
+
+const goal = h('div.goal', { hidden: true });
+/** 불로 태울 액: how many tags still have to burn, as seen on screen. */
+function showGoal(left: number): void {
+  const had = goal.dataset.left;
+  if (had === String(left)) return;
+  goal.dataset.left = String(left);
+  goal.hidden = toBurn(createGame(state.def, { gift: state.gift })) === 0;
+  goal.classList.toggle('met', left === 0);
+  goal.replaceChildren(h('i', { svg: FLAME }), h('span', null, S.goal), h('b', null, left || '✓'));
+  if (had !== undefined) goal.lastElementChild!.animate([{ transform: 'scale(1.25)' }, { transform: 'none' }], { duration: 180 });
+}
 
 function drawHud(): void {
   const id = state.def.id;
   const icon = (svg: string, label: string, act: () => void) => button('icon', h('i', { svg }), act, { 'aria-label': label });
   hud.replaceChildren(
-    h('b.level', null, S.level(id)),
-    ...(STRONG.has(id) ? [h('span.strong', null, S.strong)] : []),
-    h('span.space'),
-    button(`mode${save.mode === 'off' ? '' : '.lit'}`, h('span', null, h('i', { svg: FLAME }), S.modes[save.mode]), openSheet, { 'aria-label': S.fireRule }),
+    h(`b.level${STRONG.has(id) ? '.strong' : ''}`, null, S.level(id)),
+    h('span.space', null, goal),
     icon(RESTART, S.restart, () => open(state.def.id)),
     icon(save.sound ? SPEAKER : MUTED, S.sound, () => setSound(!save.sound)),
     icon(GEAR, S.settings, openSheet),
@@ -193,14 +223,25 @@ function setSound(on: boolean): void {
   drawHud();
 }
 
-function setMode(mode: Mode): void {
-  if (mode === save.mode) return;
-  save.mode = mode;
-  open(state.def.id);
+/** 조합 수첩: the ten pairs; the ones not seen yet are only shadows. */
+function book(): HTMLElement[] {
+  const keys = Object.keys(PAIR_NAMES);
+  const known = keys.filter((k) => save.seen[k]);
+  return [
+    h('h2', null, S.book, h('small', null, S.bookNote(known.length))),
+    h(
+      'div.book',
+      null,
+      ...keys.map((key) => {
+        const [a, b] = [...key].map(Number) as [Kind, Kind];
+        const seen = known.includes(key);
+        return h(`div.entry${seen ? '' : '.dark'}`, { 'data-pair': key, 'aria-label': seen ? PAIR_NAMES[key] : S.unknown }, h('span.two', null, luck(a), luck(b)), h('span.pic', { svg: pictogram([a, b]) }), h('b', null, seen ? PAIR_NAMES[key] : '?'));
+      }),
+    ),
+  ];
 }
 
 function openSheet(): void {
-  const choice = (mode: Mode) => button(`choice${save.mode === mode ? '.chosen' : ''}`, S.modes[mode], () => setMode(mode), { 'data-mode': mode, 'aria-pressed': String(save.mode === mode) });
   const reach = Math.min(LEVELS.length, lights() + 1);
   let sure = false;
   const wipe = button('quiet', S.wipe, () => {
@@ -209,7 +250,7 @@ function openSheet(): void {
       wipe.textContent = S.wipeSure;
       return;
     }
-    save = { ...fresh(), sound: save.sound, mode: save.mode };
+    save = { ...fresh(), sound: save.sound };
     open(1);
   });
   const close = (): void => void (sheet.hidden = true);
@@ -218,10 +259,7 @@ function openSheet(): void {
     h(
       'div.box',
       null,
-      h('h2', null, S.fireRule),
-      h('div.choices', null, choice('off'), choice('plain'), choice('shape')),
-      h('p', null, S.modeNotes[save.mode]),
-      h('p.note', null, S.switchNote),
+      ...book(),
       h('h2', null, S.pick),
       h(
         'div.levels',
@@ -237,16 +275,16 @@ function openSheet(): void {
   sheet.hidden = false;
 }
 
+// Tapping the house hurries a chain along.
+stage.scene.addEventListener('pointerdown', () => stage.hurry());
 window.addEventListener('resize', () => stage.layout());
 for (const type of ['pointerup', 'click'] as const) window.addEventListener(type, () => sound.unlock(), { passive: true });
 document.addEventListener('contextmenu', (e) => e.preventDefault());
 
-const resume = save.level >= 1 && save.level <= LEVELS.length ? save : fresh();
-{
-  open(resume.level, resume.taps);
-  // Closed between winning and the next level: go on from there.
-  if (state!.status === 'won') open(Math.min(LEVELS.length, resume.level + 1));
-}
+if (!LEVELS[save.level - 1]) save = fresh();
+open(save.level, true);
+// Closed between winning and the next level: go on from there.
+if (state!.status === 'won') open(Math.min(LEVELS.length, save.level + 1));
 requestAnimationFrame(() => stage.layout());
 
 declare global {

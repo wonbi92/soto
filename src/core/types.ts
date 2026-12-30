@@ -7,12 +7,14 @@ export interface Unit {
   share: number;
 }
 
-/** off: a waiting talisman just goes on. plain: it burns the four direct neighbours. shape: every luck burns its own way, and passes it on. */
-export type Mode = 'off' | 'plain' | 'shape';
+/** What a cell holds: a tag, open air (null), or a beam. */
+export type Cell = Kind | null | typeof BEAM;
+/** Part of the house, not a tag: nothing takes it away, no air comes through it and no fire crosses it. */
+export const BEAM = -1;
 
 export interface LevelDef {
   id: number;
-  /** One character per cell: a digit is a tag of that kind, `.` is open air. */
+  /** One character per cell: a digit is a tag of that kind, `.` is open air, `#` is a beam. Beams split the house into rooms. */
   rows: readonly string[];
   /** Three lanes, head first: `'0:8 1:7'` is a talisman of kind 0 with share 8, then one of kind 1 with share 7. */
   lanes: readonly string[];
@@ -25,19 +27,21 @@ export interface Stuck extends Unit {
   left: number;
 }
 
+export type Loss = 'full' | 'out';
 export type Status = 'playing' | 'won' | 'lost';
 
 export interface GameState {
   def: LevelDef;
-  mode: Mode;
   cols: number;
-  /** Row by row: the kind of the tag in the cell, or null for open air. */
-  tags: (Kind | null)[];
+  /** Row by row. */
+  tags: Cell[];
   lanes: Unit[][];
   slots: (Stuck | null)[];
-  /** Every lane tapped so far: together with `def`, `mode` and the number of slots it decides the whole state. */
+  /** Every lane tapped so far: together with `def`, the number of slots and `gift` it decides the whole state. */
   taps: number[];
   rewound: boolean;
+  /** The magpie has brought one talisman more. */
+  gift: boolean;
   status: Status;
 }
 
@@ -52,14 +56,14 @@ export type GameEvent =
   | { type: 'wait'; who: number }
   /** `shapes` is whose fire it burns with: its own luck, then that of the talisman whose fire lit it (`by`) when that is another luck. */
   | { type: 'ignite'; who: number; chain: number; shapes: Kind[]; by: number | null }
-  | { type: 'resume'; who: number }
   /** `spare` is the share nobody needed any more. */
   | { type: 'leave'; who: number; spare: number }
   /** The head of a lane has no tag left on the house: it goes away unplayed. */
   | { type: 'discard'; lane: number; kind: Kind; share: number }
   | { type: 'rewind'; taps: number }
   | { type: 'win' }
-  | { type: 'lose' };
+  /** full: every slot holds a waiting talisman. out: tags are left, but no talisman. */
+  | { type: 'lose'; why: Loss };
 
 export interface StepResult {
   state: GameState;

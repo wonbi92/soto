@@ -1,27 +1,35 @@
-import { createGame, saved, seeded, type LevelDef, type Mode } from '../src/core';
-import { bold, duo, random, safe, type Play } from './bot';
+import { seeded, type LevelDef } from '../src/core';
+import { board, owner, play, random, sender, type Play } from './bot';
+import type { Board } from './fast';
 
-export interface Row { win: number; taps: number; ignitions: number; best: number; pairs: number; paired: number; burnt: number; saved: number }
+export interface Row { win: number; taps: number; fires: number; pairs: number; burnt: number; full: number }
+export const average = (plays: Play[]): Row => {
+  const mean = (f: (p: Play) => number) => plays.reduce((n, p) => n + f(p), 0) / (plays.length || 1);
+  return { win: mean((p) => Number(p.won)), taps: mean((p) => p.taps), fires: mean((p) => p.fires), pairs: mean((p) => p.pairs), burnt: mean((p) => p.burnt), full: mean((p) => Number(p.full)) };
+};
+type Pick = Parameters<typeof play>[1];
+export const many = (b: Board, pick: Pick, n: number): Play[] => Array.from({ length: n }, (_, i) => play(b, pick, seeded(i + 1)));
 
-/** Averages over all plays; `saved` over the won ones, `paired` is the share of plays with at least one named pair. */
-export function average(def: LevelDef, plays: Play[]): Row {
-  const mean = (f: (p: Play) => number, of = plays) => (of.length ? of.reduce((n, p) => n + f(p), 0) / of.length : 0);
-  const units = saved(createGame(def));
-  return {
-    win: mean((p) => Number(p.won)),
-    taps: mean((p) => p.taps),
-    ignitions: mean((p) => p.ignitions),
-    best: Math.max(...plays.map((p) => p.best)),
-    pairs: mean((p) => p.pairs.length),
-    paired: mean((p) => Number(p.pairs.length > 0)),
-    burnt: mean((p) => p.burnt),
-    saved: mean((p) => units - p.taps, plays.filter((p) => p.won)),
-  };
+/** Plays until the first pair has fired, then just keeps sending. Null for a play that ended before that. */
+export function afterFirst(b: Board, start: Pick, n: number): { plays: Play[]; tried: number } {
+  const plays: Play[] = [];
+  for (let i = 0; i < n; i++) {
+    const rng = seeded(i + 1);
+    const first = play(b, start, rng, b.start, (p) => p.pairs > 0);
+    if (first.end.pairs && first.end.status !== -1) plays.push(play(b, sender, rng, first.end));
+  }
+  return { plays, tried: n };
 }
-
-export function measure(def: LevelDef, mode: Mode, plays: number) {
-  const game = createGame(def, { mode });
-  const many = (f: typeof random) => Array.from({ length: plays }, (_, i) => f(game, seeded(i + 1)));
-  const raw = { random: many(random), safe: many(safe), duo: [duo(game)], bold: [bold(game)] };
-  return { raw, random: average(def, raw.random), safe: average(def, raw.safe), duo: average(def, raw.duo), bold: average(def, raw.bold) };
+export function measure(def: LevelDef, n: number, deep = 4) {
+  const b = board(def);
+  const few = Math.min(n, 60);
+  return {
+    random: average(many(b, random, n)),
+    sender: average(many(b, sender, n)),
+    owner2: average(many(b, owner(1), n)),
+    owner3: average(many(b, owner(2), few * 2)),
+    owner5: average(many(b, owner(deep), Math.min(n, 20))),
+    after: afterFirst(b, owner(2), few * 2),
+    afterRandom: afterFirst(b, random, n * 4),
+  };
 }

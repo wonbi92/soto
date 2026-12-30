@@ -35,7 +35,7 @@ export class Lanes {
 
   show(state: GameState, moved: number | null, hint: number | null): void {
     // As tall as the level's longest lane from the first tap to the last, so nothing moves while playing.
-    this.el.style.setProperty('--q', String(Math.max(...state.def.lanes.map((l) => l.split(' ').length)) - 1));
+    this.el.style.setProperty('--q', String(Math.max(...state.def.lanes.map((l) => l.split(' ').length)) - 1 + (state.gift ? 1 : 0)));
     const open = state.status === 'playing';
     this.el.replaceChildren(
       ...state.lanes.map((lane, i) => {
@@ -43,7 +43,7 @@ export class Lanes {
         const gone = (kind: Kind) => !state.tags.includes(kind);
         if (!head) return h('div.lane', null, h('div.head.none'));
         const wait = !gone(head.kind) && !reaches(state, head.kind);
-        const paper = talisman(head.kind, head.share, state.mode);
+        const paper = talisman(head.kind, head.share);
         const button = h('button.head', { type: 'button', 'data-lane': i, 'aria-label': `${S.kinds[head.kind]} ${head.share}` }, paper, wait ? h('span.wisp', { svg: SMOKE }) : null);
         const go = (): void => this.tapped(i, paper.getBoundingClientRect());
         if (open) {

@@ -1,156 +1,215 @@
 /**
- * Proposes levels: `npx tsx scripts/gen.ts <level> [seeds] [first seed] [pair]` prints the best few for the targets below.
+ * Proposes levels: `npx tsx scripts/gen.ts <level> [seed] [seconds]` improves one random level step by step towards the targets below.
  * What was chosen is frozen in src/content/levels.ts; nothing is generated while playing.
  */
-import { createGame, neighbours, reaches, seeded, type LevelDef, type Mode } from '../src/core';
-import { bold, duo, exhaust, solve } from './bot';
-import { measure, type Row } from './measure';
+import { neighbours, seeded, type LevelDef } from '../src/core';
+import { board, fewestPairs, owner, random, sender, solve } from './bot';
+import { afterFirst, average, many } from './measure';
 
-const SMALL = ['..####..', '#.####.#', '########', '.######.', '.######.', '.######.', '.######.'];
-const MIDDLE = ['..######..', '#.######.#', '##########', '.########.', '.########.', '.########.', '.########.', '.########.', '.########.'];
-const LARGE = ['...######...', '#.########.#', '############', '############', '.##########.', '.##########.', '.##########.', '.##########.', '.##########.', '.##########.', '.##########.'];
+const TWO = ['..ooo#ooo..', 'o.ooo#ooo.o', 'ooooo#ooooo', '.oooo#oooo.', '.oooo#oooo.', '.oooo#oooo.', '.oooo#oooo.', '.oooo#oooo.', '.oooo#oooo.'];
+const STOREYS = ['..ooooooo..', 'o.ooooooo.o', 'ooooooooooo', '.ooooooooo.', '.#########.', '.ooooooooo.', '.ooooooooo.', '.ooooooooo.', '.ooooooooo.'];
+const THREE = ['..ooooooo..', 'o.ooooooo.o', 'ooooooooooo', '.#########.', '.oooo#oooo.', '.oooo#oooo.', '.oooo#oooo.', '.oooo#oooo.', '.oooo#oooo.', '.#########.'];
+const FOUR = ['...ooo#ooo...', 'o.oooo#oooo.o', 'oooooo#oooooo', '.ooooo#ooooo.', '.###########.', '.ooooo#ooooo.', '.ooooo#ooooo.', '.ooooo#ooooo.', '.ooooo#ooooo.', '.ooooo#ooooo.'];
+const HALL = ['...ooooooo...', 'o.#########.o', 'ooo#ooooo#ooo', '.oo#ooooo#oo.', '.oo#ooooo#oo.', '.oo#ooooo#oo.', '.oo#ooooo#oo.', '.oo#ooooo#oo.', '.oo#ooooo#oo.', '.oo#ooooo#oo.'];
+const LAYERS = ['...ooooooo...', 'o.ooooooooo.o', 'ooooooooooooo', '.###########.', '.ooooo#ooooo.', '.ooooo#ooooo.', '.ooooo#ooooo.', '.###########.', '.ooooooooooo.', '.ooooooooooo.', '.ooooooooooo.'];
+const DEEP = [...FOUR, '.###########.'];
+const PILLARS = ['...ooooooo...', 'o.ooooooooo.o', 'ooooooooooooo', '.###########.', '.ooo#ooo#ooo.', '.ooo#ooo#ooo.', '.ooo#ooo#ooo.', '.ooo#ooo#ooo.', '.ooo#ooo#ooo.', '.ooo#ooo#ooo.', '.ooo#ooo#ooo.'];
+const SIX = ['...ooo#ooo...', 'o.oooo#oooo.o', 'oooooo#oooooo', '.###########.', '.ooooo#ooooo.', '.ooooo#ooooo.', '.ooooo#ooooo.', '.###########.', '.ooooo#ooooo.', '.ooooo#ooooo.', '.ooooo#ooooo.'];
 
 interface Plan {
   mask: string[];
   kinds: number[];
-  /** Colour patches per ring, and the average share of a talisman. */
-  arcs: number;
-  share: number;
-  /** Wanted share of wins for the random player. */
-  random: [number, number];
-  mirror?: boolean;
-  /** How far talismans of deep colours are pushed to the front of the lanes. */
-  bury?: number;
-  /** All three heads start buried, so the first ignition is certain. */
-  buried?: boolean;
+  units: [number, number];
+  /** At most this share of wins for random play, and for careless play after the first pair. */
+  random: number;
+  after: number;
+  /** The fewest pairs of any winning line. */
+  pairs: number;
+  /** Wanted wins of the owner-style bot at look-ahead 1, 2 and 4: [from, to]. */
+  near: [number, number];
+  mid: [number, number];
+  far: [number, number];
 }
-const PLANS: Plan[] = [
-  { mask: SMALL, kinds: [1, 0], arcs: 2, share: 7, random: [1, 1], mirror: true },
-  { mask: SMALL, kinds: [0, 2, 1], arcs: 2, share: 7, random: [1, 1], mirror: true },
-  { mask: SMALL, kinds: [3, 1, 0], arcs: 1, share: 7, random: [1, 1], buried: true, mirror: true },
-  { mask: MIDDLE, kinds: [2, 0, 1], arcs: 2, share: 7, random: [1, 1], buried: true, mirror: true, bury: 2 },
-  { mask: MIDDLE, kinds: [3, 2, 4], arcs: 2, share: 7, random: [1, 1], buried: true, mirror: true, bury: 2 },
-  { mask: MIDDLE, kinds: [1, 0, 3, 2], arcs: 2, share: 7, random: [0.86, 0.94], bury: 2 },
-  { mask: MIDDLE, kinds: [4, 1, 2, 0], arcs: 2, share: 7, random: [0.86, 0.94], mirror: true, bury: 2 },
-  { mask: MIDDLE, kinds: [2, 3, 1, 4], arcs: 2, share: 7, random: [0.72, 0.84], bury: 3 },
-  { mask: MIDDLE, kinds: [0, 4, 3, 1], arcs: 2, share: 6, random: [0.72, 0.84], mirror: true, bury: 3 },
-  { mask: LARGE, kinds: [2, 0, 1, 4], arcs: 2, share: 6, random: [0.45, 0.6], mirror: true, bury: 4 },
-  { mask: LARGE, kinds: [3, 1, 0, 2], arcs: 2, share: 7, random: [0.86, 0.94], mirror: true, bury: 2 },
-  { mask: LARGE, kinds: [0, 1, 2, 3, 4], arcs: 2, share: 6, random: [0.2, 0.36], bury: 4 },
-];
-
-function depths(mask: string[]): number[] {
-  const cols = mask[0]!.length;
-  const cells = [...mask.join('')];
-  const d: number[] = cells.map((c) => (c === '.' ? 0 : -1));
-  for (let k = 1; d.includes(-1); k++) {
-    const ring = d.flatMap((v, c) => {
-      const near = neighbours(c, cols, d.length);
-      return v === -1 && (near.length < 4 || near.some((n) => d[n]! >= 0 && d[n]! < k)) ? [c] : [];
-    });
-    for (const c of ring) d[c] = k;
-  }
-  return d;
-}
-
-function propose(id: number, seed: number): LevelDef {
-  const p = PLANS[id - 1]!;
-  const rnd = seeded(seed * 7919 + id * 104729);
-  // From level 3 on, half of the boards are nested frames: there one colour clearly opens the next.
-  const arcs = id > 2 && rnd(2) ? 1 : p.arcs;
-  const cols = p.mask[0]!.length;
-  const d = depths(p.mask);
-  const tags: (number | null)[] = d.map(() => null);
-  let last: number[] = [];
-  for (let k = 1; k <= Math.max(...d); k++) {
-    const colours: number[] = [];
-    for (let i = 0; i < arcs; i++) {
-      const fresh = p.kinds.filter((c) => !colours.includes(c));
-      const other = fresh.filter((c) => !last.includes(c));
-      const from = other.length && rnd(10) < 9 ? other : fresh;
-      colours.push(from[rnd(from.length)]!);
-    }
-    const turn = rnd(100) / 100;
-    for (let c = 0; c < d.length; c++) {
-      if (d[c] !== k) continue;
-      const x = (c % cols) - (cols - 1) / 2;
-      const y = Math.floor(c / cols) - (p.mask.length - 1) / 2;
-      const angle = p.mirror ? Math.atan2(Math.abs(x), y) / Math.PI : (Math.atan2(y, x) / Math.PI + 1) / 2 + turn;
-      tags[c] = colours[Math.min(arcs - 1, Math.floor((angle % 1.0001) * arcs))]!;
-    }
-    last = colours;
-  }
-  const units: string[] = [];
-  for (const kind of p.kinds) {
-    let left = tags.filter((t) => t === kind).length;
-    while (left > 0) {
-      let n = p.share - 2 + rnd(5);
-      if (kind === 4) n = Math.max(3, n - 2); // the widest fire comes in small shares
-      if (left - n < 3) n = left;
-      units.push(`${kind}:${n}`);
-      left -= n;
-    }
-  }
-  for (let i = units.length - 1; i > 0; i--) {
-    const j = rnd(i + 1);
-    [units[i], units[j]] = [units[j]!, units[i]!];
-  }
-  if (p.bury) {
-    const deep = p.kinds.map((_, i) => {
-      const own = d.filter((_, c) => tags[c] === p.kinds[i]);
-      return own.reduce((a, b) => a + b, 0) / own.length;
-    });
-    const key = new Map(units.map((u, i) => [i, p.bury! * deep[p.kinds.indexOf(Number(u[0]))]! + rnd(100) / 20] as const));
-    units.splice(0, units.length, ...units.map((u, i) => [u, key.get(i)!] as const).sort((a, b) => b[1] - a[1]).map(([u]) => u));
-  }
-  const lanes: string[][] = [[], [], []];
-  units.forEach((u, i) => lanes[i % 3]!.push(u));
-  const rows = p.mask.map((_, r) => tags.slice(r * cols, (r + 1) * cols).map((t) => t ?? '.').join(''));
-  return { id, rows, lanes: lanes.map((l) => l.join(' ')) };
-}
+const EASY = { random: 0.3, after: 0.45, pairs: 1, near: [0.8, 1], mid: [0.95, 1], far: [1, 1] } as const;
+const REAL = { random: 0.1, after: 0.25, pairs: 2, near: [0.3, 0.8], mid: [0.7, 1], far: [0.95, 1] } as const;
+const HARD = { random: 0.03, after: 0.12, pairs: 3, near: [0, 0.3], mid: [0.15, 0.6], far: [0.75, 1] } as const;
+const plan = (mask: string[], kinds: number[], units: [number, number], of: object): Plan => ({ mask, kinds, units, ...of }) as Plan;
+const PLANS: Record<number, Plan> = {
+  4: plan(TWO, [2, 0, 1], [9, 12], EASY),
+  5: plan(STOREYS, [3, 2, 4], [9, 12], EASY),
+  6: plan(THREE, [1, 0, 3, 2], [11, 14], { ...EASY, after: 0.3 }),
+  7: plan(FOUR, [4, 1, 2, 0], [12, 16], REAL),
+  8: plan(HALL, [2, 3, 1, 4], [12, 16], REAL),
+  9: plan(LAYERS, [0, 4, 3, 1], [13, 17], REAL),
+  10: plan(DEEP, [2, 0, 1, 4], [15, 20], HARD),
+  11: plan(PILLARS, [3, 1, 0, 2], [15, 20], HARD),
+  12: plan(SIX, [0, 1, 2, 3, 4], [16, 21], HARD),
+};
 
 const id = Number(process.argv[2]);
-const plan = PLANS[id - 1]!;
-const MODES: Mode[] = ['shape', 'plain', 'off'];
-const found: { score: number; def: LevelDef; note: string }[] = [];
-const off = (x: number, [a, b]: [number, number]) => Math.max(0, a - x, x - b);
-/** Two kinds, such as 14: the pair the level is meant to show. */
-const want = process.argv[5];
-const from = 1 + Number(process.argv[4] ?? 0);
-for (let seed = from; seed < from + Number(process.argv[3] ?? 2000); seed++) {
-  const def = propose(id, seed);
-  if (new Set(def.rows.join('').replaceAll('.', '')).size !== plan.kinds.length) continue;
-  const units = def.lanes.flatMap((l) => l.split(' '));
-  if (units.length > 21 || units.some((u) => Number(u.split(':')[1]) > 12)) continue;
-  const start = createGame(def);
-  const buried = start.lanes.filter((l) => !reaches(start, l[0]!.kind)).length;
-  if (plan.buried ? buried !== 3 : id < 3 ? buried > (id === 1 ? 0 : 1) : buried === 0) continue;
-  const quick = measure(def, 'shape', 50);
-  if (off(quick.random.win, plan.random) > (id < 6 ? 0 : 0.08) || !quick.bold.win || !quick.duo.win || (id > 3 && !quick.duo.pairs) || (id > 3 && quick.random.paired < 0.5 && quick.safe.paired < 0.5)) continue;
-  let least = { ignitions: 0, pairs: 0 };
-  if (id < 6) {
-    const all = MODES.map((mode) => exhaust(createGame(def, { mode })));
-    if (all.some((x) => x.losable) || (id === 3 && MODES.slice(0, 2).some((_, i) => all[i]!.minIgnitions < 1))) continue;
-    least = { ignitions: all[0]!.minIgnitions, pairs: all[0]!.minPairs };
+const seed = Number(process.argv[3] ?? 1);
+const until = Date.now() + 1000 * Number(process.argv[4] ?? 60);
+const p = PLANS[id]!;
+const rnd = seeded(seed * 7919 + id * 104729);
+const cols = p.mask[0]!.length;
+const cells = [...p.mask.join('')];
+
+/** Patches of tags at the same depth in the same room; each has one colour, or two halves with one each. */
+const patches: number[][] = [];
+{
+  const room = cells.map(() => -1);
+  let rooms = 0;
+  cells.forEach((ch, c) => {
+    if (ch !== 'o' || room[c] !== -1) return;
+    const todo = [c];
+    room[c] = rooms;
+    for (let at = todo.pop(); at !== undefined; at = todo.pop())
+      for (const m of neighbours(at, cols, cells.length)) if (cells[m] === 'o' && room[m] === -1) (room[m] = rooms), todo.push(m);
+    rooms++;
+  });
+  const depth: number[] = cells.map((ch) => (ch === '.' ? 0 : -1));
+  for (let k = 1, more = true; more; k++) {
+    const ring = cells.flatMap((ch, c) => {
+      if (ch !== 'o' || depth[c] !== -1) return [];
+      const near = neighbours(c, cols, cells.length);
+      return near.length < 4 || near.some((n) => cells[n] !== '#' && depth[n]! >= 0 && depth[n]! < k) ? [c] : [];
+    });
+    for (const c of ring) depth[c] = k;
+    more = ring.length > 0;
+    for (let r = 0; r < rooms; r++) {
+      const own = ring.filter((c) => room[c] === r);
+      if (!own.length) continue;
+      if (own.length < 6 || rnd(3) === 0) patches.push(own);
+      else {
+        // Split where the ring is halfway, going down or across.
+        const down = rnd(2) === 0;
+        own.sort((a, b) => (down ? a - b : (a % cols) - (b % cols) || a - b));
+        patches.push(own.slice(0, own.length >> 1), own.slice(own.length >> 1));
+      }
+    }
   }
-  if (MODES.slice(1).some((mode) => !bold(createGame(def, { mode })).won || !duo(createGame(def, { mode })).won)) continue;
-  if (MODES.some((mode) => !solve(createGame(def, { mode })))) continue;
-  const m = measure(def, 'shape', 200);
-  const kinds = new Set([...m.raw.random, ...m.raw.safe].flatMap((r) => r.pairs.map((x) => x.join(''))));
-  if (want) {
-    // Only boards where this pair is the one that keeps turning up.
-    const share = m.raw.random.filter((r) => r.pairs.some((x) => x.join('') === want)).length / 200;
-    if (share < 0.35 || !m.raw.duo[0]!.pairs.some((x) => x.join('') === want)) continue;
+}
+
+interface Draft { colour: number[]; lanes: { kind: number; share: number }[][] }
+const standing = (d: Draft): number[] => d.colour.reduce((a, k, i) => ((a[k]! += patches[i]!.length), a), [0, 0, 0, 0, 0]);
+const shares = (d: Draft): number[] => d.lanes.flat().reduce((a, u) => ((a[u.kind]! += u.share), a), [0, 0, 0, 0, 0]);
+const toDef = (d: Draft): LevelDef => {
+  const out = [...cells];
+  patches.forEach((own, i) => own.forEach((c) => (out[c] = String(d.colour[i]))));
+  return { id, rows: p.mask.map((_, r) => out.slice(r * cols, (r + 1) * cols).join('')), lanes: d.lanes.map((l) => l.map((u) => `${u.kind}:${u.share}`).join(' ')) };
+};
+const valid = (d: Draft): boolean => {
+  const st = standing(d);
+  const sh = shares(d);
+  const all = d.lanes.flat();
+  return (
+    p.kinds.every((k) => st[k]! >= 5 && sh[k]! >= 3 && sh[k]! <= st[k]!) && all.length >= p.units[0] && all.length <= p.units[1] &&
+    all.every((u) => u.share >= 2 && u.share <= 9) && d.lanes.every((l) => l.length >= 3 && l.length <= 7)
+  );
+};
+
+const first = (): Draft => {
+  for (;;) {
+    const colour = patches.map(() => p.kinds[rnd(p.kinds.length)]!);
+    const lanes: Draft['lanes'] = [[], [], []];
+    const n = p.units[0] + rnd(p.units[1] - p.units[0] + 1);
+    for (let i = 0; i < n; i++) lanes[i % 3]!.push({ kind: i < p.kinds.length ? p.kinds[i]! : p.kinds[rnd(p.kinds.length)]!, share: 3 + rnd(4) });
+    const d = { colour, lanes };
+    if (valid(d)) return d;
   }
-  const score =
-    (id < 3 ? -5 * m.random.ignitions : 0) - off(m.random.win, plan.random) * 40 + least.pairs * 5 + m.random.paired * 4 + m.safe.paired * (id === 4 || id === 5 ? 9 : 3) +
-    Math.min(m.random.pairs, 3) + m.duo.pairs * 1.6 + Math.min(kinds.size, 4) * 0.8 + Math.min(m.bold.taps, units.length * 0.75) * 0.25 + m.safe.win * 2;
-  const row = (r: Row) => `${r.win.toFixed(2)} ${r.taps.toFixed(1)}t ${r.ignitions.toFixed(1)}f ${r.pairs.toFixed(1)}p(${r.paired.toFixed(2)})`;
-  found.push({ score, def, note: `least ${least.ignitions}f ${least.pairs}p | random ${row(m.random)} | safe ${row(m.safe)} | duo ${row(m.duo)} | holds ${row(m.bold)} | pairs ${[...kinds]} | units ${units.length} seed ${seed}` });
+};
+const mutate = (old: Draft): Draft => {
+  for (;;) {
+    const d: Draft = { colour: [...old.colour], lanes: old.lanes.map((l) => l.map((u) => ({ ...u }))) };
+    for (let n = 1 + rnd(3); n > 0; n--) {
+      const a = d.lanes[rnd(3)]!;
+      const b = d.lanes[rnd(3)]!;
+      const i = rnd(a.length);
+      const j = rnd(b.length);
+      const what = rnd(10);
+      if (what < 3) d.colour[rnd(patches.length)] = p.kinds[rnd(p.kinds.length)]!;
+      else if (what < 6 && a[i] && b[j]) [a[i], b[j]] = [b[j]!, a[i]!];
+      else if (what < 8 && a[i]) a[i]!.share += rnd(2) ? 1 : -1;
+      else if (what === 8 && a[i]) a[i]!.kind = p.kinds[rnd(p.kinds.length)]!;
+      else if (rnd(2)) a.splice(i, 1);
+      else b.splice(j, 0, { kind: p.kinds[rnd(p.kinds.length)]!, share: 3 + rnd(4) });
+    }
+    if (valid(d)) return d;
+  }
+};
+
+const off = (x: number, [a, b]: readonly [number, number]) => Math.max(0, a - x, x - b);
+const tags = cells.filter((c) => c === 'o').length;
+interface Judged { cost: number; note: string }
+const HOPELESS: Judged = { cost: Infinity, note: '' };
+/** Cheap tests first; gives up as soon as it is worse than `worst`. */
+function judge(d: Draft, worst: number): Judged {
+  const def = toDef(d);
+  const b = board(def);
+  const goal = b.short(b.start);
+  const missing = standing(d).map((n, k) => n - shares(d)[k]!);
+  // A few colours that are clearly short, not a little of everything.
+  let cost = off(goal / tags, [0.24, 0.5]) * 40 + missing.filter((n) => n > 0 && n < 4).length * 0.5 + Math.max(0, missing.filter((n) => n > 0).length - (id < 7 ? 2 : 3)) * 0.8;
+  if (cost > worst) return HOPELESS;
+  const r = average(many(b, random, 80));
+  const s = average(many(b, sender, 80));
+  cost += off(r.win, [0, p.random]) * 30 + s.win * 40;
+  if (cost > worst) return HOPELESS;
+  const near = average(many(b, owner(1), 24));
+  cost += off(near.win, p.near) * 12;
+  if (cost > worst) return HOPELESS;
+  const plays = many(b, owner(2), 24);
+  const mid = average(plays);
+  cost += off(mid.win, p.mid) * 14;
+  if (cost > worst) return HOPELESS;
+  const late = afterFirst(b, owner(2), 40);
+  const after = late.plays.length ? average(late.plays).win : 1;
+  const early = afterFirst(b, random, 150);
+  const afterR = early.plays.length ? average(early.plays).win : 1;
+  cost += off(after, [0, p.after]) * 25 + off(afterR, [0, p.after]) * 10 + Math.max(0, 8 - late.plays.length) * 0.3;
+  if (cost > worst) return HOPELESS;
+  const deep = many(b, owner(4), id < 7 ? 6 : 10);
+  const far = average(deep);
+  cost += off(far.win, p.far) * 25;
+  const won = [...deep, ...plays].filter((x) => x.won);
+  const best = won.length ? average(won) : null;
+  if (best) cost += off(goal / best.burnt, [0.5, 0.67]) * 15 + (Math.max(0, p.pairs + 0.6 - best.pairs) * 1.5 + Math.max(0, ...won.map((x) => p.pairs - x.pairs))) * (id < 6 ? 3 : 1);
+  else cost += 20;
+  const f = (x: number) => x.toFixed(2);
+  return { cost, note: `goal ${goal}/${tags} | random ${f(r.win)} sender ${f(s.win)} | owner ${f(near.win)} ${f(mid.win)} ${f(far.win)} | after ${f(after)} (${late.plays.length}/40) random ${f(afterR)} (${early.plays.length}/150) | burnt ${best?.burnt.toFixed(0)} pairs ${best?.pairs.toFixed(1)} full ${f(near.full)} units ${d.lanes.flat().length}` };
 }
-for (const f of found.sort((a, b) => b.score - a.score).slice(0, 3)) {
-  console.log(f.score.toFixed(1), f.note);
-  console.log(f.def.rows.join('\n'));
-  console.log(JSON.stringify(f.def.lanes));
+
+let nearest = { cost: Infinity, note: '', def: null as LevelDef | null };
+let kept: { cost: number; note: string; def: LevelDef } | null = null;
+while (Date.now() < until && !(kept && kept.cost < 0.05)) {
+  let d = first();
+  let now = judge(d, Infinity);
+  let stale = 0;
+  while (Date.now() < until && stale < 700 && now.cost > 0.05) {
+    const next = mutate(d);
+    // Now and then a slightly worse one is let through.
+    const slack = rnd(12) === 0 ? 0.6 : 0;
+    const j = judge(next, now.cost + slack);
+    if (j.cost < now.cost - 1e-9) stale = 0;
+    else stale++;
+    if (j.cost <= now.cost + slack) (d = next), (now = j);
+    if (now.cost < nearest.cost) nearest = { ...now, def: toDef(d) };
+    if (now.cost < 1.2 && now.cost < (kept?.cost ?? Infinity) - 0.05) {
+      // The proof: no winning line with fewer pairs, and one that never parks more than two.
+      const b = board(toDef(d));
+      const fewer = solve(b, { pairs: p.pairs - 1, limit: 400_000 });
+      if (fewer.order || !fewer.done || !solve(b, { parked: 2, limit: 400_000 }).order) {
+        now = { ...now, cost: now.cost + 1.5 };
+        continue;
+      }
+      kept = { ...now, def: toDef(d) };
+    }
+  }
 }
-console.log(`level ${id}: ${found.length} fit`);
+if (!kept) console.log(`level ${id} seed ${seed}: nothing; nearest ${nearest.cost.toFixed(2)} ${nearest.note}\n${nearest.def?.rows.join('\n')}\n${JSON.stringify(nearest.def?.lanes)}`);
+else {
+  const b = board(kept.def);
+  console.log(`level ${id} seed ${seed} cost ${kept.cost.toFixed(2)} fewest pairs ${fewestPairs(b, 1_000_000)} | ${kept.note}`);
+  console.log(kept.def.rows.join('\n'));
+  console.log(JSON.stringify(kept.def.lanes));
+}

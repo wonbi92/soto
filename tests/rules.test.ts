@@ -1,11 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import { LEVELS, PAIR_NAMES, pairName, STRONG } from '../src/content';
-import { burnCells, createGame, replay, saved, seeded, SHAPES, step, type GameEvent, type GameState, type Kind, type LevelDef, type Mode } from '../src/core';
-import { bold, duo, exhaust, random, solve } from '../scripts/bot';
+import { BEAM, burnCells, createGame, GIFT, lossOf, replay, roomsOf, saved, seeded, SHAPES, shortage, step, toBurn, type GameEvent, type GameState, type Kind, type LevelDef } from '../src/core';
+import { anyOrder, board, owner, play, random, sender, solve } from '../scripts/bot';
+import { afterFirst, average, many } from '../scripts/measure';
 
-const MODES: Mode[] = ['shape', 'plain', 'off'];
+const isTag = (t: GameState['tags'][number]): t is Kind => t !== null && t !== BEAM;
+/** A good player's order of taps, one per level. */
+const good = LEVELS.map((l) => play(board(l), owner(l.id > 9 ? 4 : 2, 0), seeded(1)).order);
 const level = (rows: string[], lanes: string[]): LevelDef => ({ id: 0, rows, lanes });
-const game = (rows: string[], lanes: string[], options = {}) => createGame(level(rows, lanes), { mode: 'plain', ...options });
+const game = (rows: string[], lanes: string[], options = {}) => createGame(level(rows, lanes), options);
 function taps(s: GameState, ...lanes: number[]): { state: GameState; events: GameEvent[] } {
   let events: GameEvent[] = [];
   for (const lane of lanes) ({ state: s, events } = step(s, { type: 'tap', lane }));
@@ -40,7 +43,7 @@ describe('removing tags', () => {
 
 describe('fire', () => {
   it('a waiting talisman catches fire when another opens its path, and burns what touches', () => {
-    const { state, events } = taps(game(['11111', '11021', '11111'], ['0:1', '1:13', '2:1']), 0, 1);
+    const { state, events } = taps(game(['11111', '11321', '11111'], ['3:1', '1:13', '2:1']), 0, 1);
     expect(only(events, 'hit').slice(0, 13).every((e) => e.who === 1 && e.chain === 0)).toBe(true);
     expect(kinds(events).slice(14)).toEqual(['leave', 'ignite', 'hit', 'burn', 'leave', 'discard', 'win']);
     expect(only(events, 'ignite')).toEqual([{ type: 'ignite', who: 0, chain: 1, shapes: [3], by: null }]);
@@ -48,44 +51,41 @@ describe('fire', () => {
     expect(state.status).toBe('won');
   });
   it('its own colour burns as well, without using the share', () => {
-    const { events, state } = taps(game(['11111', '10001', '11111'], ['0:1', '1:12', '0:2']), 0, 1);
+    const { events, state } = taps(game(['11111', '13331', '11111'], ['3:1', '1:12', '3:2']), 0, 1);
     expect(only(events, 'hit').filter((e) => e.who === 0)).toHaveLength(1);
     expect(only(events, 'burn')).toHaveLength(1);
-    expect(state.tags.filter((t) => t !== null)).toEqual([0]);
+    expect(state.tags.filter((t) => t !== null)).toEqual([3]);
   });
   it('fire that opens the path of another waiting talisman lights that one too', () => {
-    const rows = ['11111', '12221', '12021', '12221', '11111'];
-    const { state, events } = taps(game(rows, ['0:1', '2:8', '1:16']), 0, 1, 2);
+    const rows = ['11111', '14441', '14041', '14441', '11111'];
+    const { state, events } = taps(game(rows, ['0:1', '4:8', '1:16']), 0, 1, 2);
     expect(only(events, 'ignite').map((e) => [e.who, e.chain])).toEqual([[1, 1], [0, 2]]);
     expect(state.status).toBe('won');
   });
-  it('some level reaches a chain of three', () => {
-    expect(Math.max(...LEVELS.map((l) => bold(createGame(l)).best))).toBeGreaterThanOrEqual(3);
-  });
-  it('burnt tags cost no share, and every burnt tag touched the one that lit it', () => {
-    const start = createGame(LEVELS[11]!, { mode: 'plain' });
-    const end = bold(start);
-    let s = start;
-    for (const lane of end.order) {
-      const r = step(s, { type: 'tap', lane });
-      for (const e of only(r.events, 'burn')) {
-        const [a, b] = [e.cell, e.from].map((c) => [c % s.cols, Math.floor(c / s.cols)] as const);
-        expect(Math.abs(a![0] - b![0]) + Math.abs(a![1] - b![1])).toBe(1);
+  it('burnt tags cost no share, lie within the shape and in the same room', () => {
+    let across = 0;
+    LEVELS.forEach((l, n) => {
+      const room = roomsOf(l);
+      let s = createGame(l);
+      for (const lane of good[n]!) {
+        const r = step(s, { type: 'tap', lane });
+        let shapes: Kind[] = [];
+        for (const e of r.events) {
+          if (e.type === 'ignite') shapes = e.shapes;
+          if (e.type === 'burn') {
+            expect(burnCells(e.from, shapes, s.cols, s.tags.length)).toContain(e.cell);
+            expect(room[e.cell]).toBe(room[e.from]);
+          }
+          if (e.type === 'hit' && e.chain) across += burnCells(e.cell, shapes, s.cols, s.tags.length).filter((c) => isTag(r.state.tags[c]!) && room[c] !== room[e.cell]).length;
+        }
+        for (const who of new Set(only(r.events, 'hit').map((e) => e.who))) {
+          const left = only(r.events, 'hit').filter((e) => e.who === who).map((e) => e.left);
+          left.slice(1).forEach((n, i) => expect(n).toBe(left[i]! - 1));
+        }
+        s = r.state;
       }
-      for (const who of new Set(only(r.events, 'hit').map((e) => e.who))) {
-        const left = only(r.events, 'hit').filter((e) => e.who === who).map((e) => e.left);
-        left.slice(1).forEach((n, i) => expect(n).toBe(left[i]! - 1));
-      }
-      s = r.state;
-    }
-    expect(s.status).toBe('won');
-  });
-  it('switched off, the talisman just goes on: nothing ignites and nothing burns', () => {
-    const { state, events } = taps(game(['11111', '10021', '11111'], ['0:2', '1:12', '2:1'], { mode: 'off' }), 0, 1);
-    expect(kinds(events)).toContain('resume');
-    expect(kinds(events)).not.toContain('ignite');
-    expect(kinds(events)).not.toContain('burn');
-    expect(state.tags.filter((t) => t !== null)).toEqual([2]);
+    });
+    expect(across).toBeGreaterThan(0); // tags just behind a beam were spared
   });
 });
 
@@ -102,7 +102,7 @@ describe('slots', () => {
     expect(three.state.status).toBe('playing');
     const four = taps(three.state, 0);
     expect(four.state.status).toBe('lost');
-    expect(four.events.at(-1)).toEqual({ type: 'lose' });
+    expect(four.events.at(-1)).toEqual({ type: 'lose', why: 'full' });
     expect(step(four.state, { type: 'tap', lane: 1 }).error).toBe('over');
   });
   it('rewinds three taps, once', () => {
@@ -123,6 +123,78 @@ describe('slots', () => {
   });
 });
 
+describe('rooms', () => {
+  it('no air comes through a beam, and nothing takes it away', () => {
+    const s = game(['.#.', '#0#', '.#.'], ['0:1 0:1', '', '']);
+    const { state, events } = taps(s, 0);
+    expect(kinds(events)).toEqual(['stick', 'wait']);
+    expect(state.tags).toEqual(s.tags);
+  });
+  it('beams split the tags into rooms', () => {
+    const def = level(['11#22', '11#22', '#####', '33.44'], ['', '', '']);
+    const room = roomsOf(def);
+    expect(new Set(room.filter((r) => r >= 0)).size).toBe(4);
+    expect(room[0]).toBe(room[6]);
+    expect(room[2]).toBe(-1);
+  });
+  it('fire does not cross a beam', () => {
+    // The 1 in the middle burns two cells each way, but only on its side of the beam.
+    const rows = (wall: string) => [`222${wall}33`, `231${wall}33`, `222${wall}33`];
+    const burnt = (wall: string) => only(taps(game(rows(wall), ['1:1', '2:9 3:9', '']), 0, 1).events, 'burn').map((e) => e.cell);
+    expect(burnt('#')).toEqual([7]);
+    expect(burnt('3').length).toBeGreaterThan(1);
+  });
+});
+
+describe('what has to burn', () => {
+  it('counts, colour by colour, the tags no talisman is left for', () => {
+    const s = game(['111', '222', '333'], ['1:1', '2:3', '3:2']);
+    expect(shortage(s)).toEqual([0, 2, 0, 1, 0]);
+    expect(toBurn(s)).toBe(3);
+  });
+  it('playing a talisman never changes it, fire only lowers it, and at nought the talismans are enough', () => {
+    for (const [n, l] of LEVELS.entries()) {
+      let s = createGame(l);
+      for (const lane of good[n]!) {
+        const r = step(s, { type: 'tap', lane });
+        const now = toBurn(r.state);
+        if (only(r.events, 'burn').length) expect(now).toBeLessThanOrEqual(toBurn(s));
+        else expect(now).toBe(toBurn(s));
+        s = r.state;
+      }
+      expect(s.status, `level ${l.id}`).toBe('won');
+      expect(toBurn(s)).toBe(0);
+    }
+  });
+  it('tags left and no talisman to act: lost', () => {
+    const { state, events } = taps(game(['1111'], ['1:1', '1:2', '']), 0, 1);
+    expect(state.status).toBe('lost');
+    expect(events.at(-1)).toEqual({ type: 'lose', why: 'out' });
+    expect(lossOf(state)).toBe('out');
+    expect(toBurn(state)).toBe(1);
+    expect(step(state, { type: 'rewind' }).state).toMatchObject({ status: 'playing', taps: [], rewound: true });
+  });
+  it('a talisman still waiting does not help when the lanes are empty', () => {
+    const { state } = taps(game(['111', '101', '111'], ['0:1', '1:2', '']), 0, 1);
+    expect(state.status).toBe('lost');
+    expect(lossOf(state)).toBe('out');
+  });
+  it('the magpie brings one talisman of the colour that is shortest, and a rewind keeps it', () => {
+    const s = game(['1111', '2222', '2222'], ['1:2 1:1', '2:1', '1:1 2:1'], { gift: true });
+    expect(s.lanes[1]).toEqual([{ kind: 2, share: 1 }, { kind: 2, share: GIFT }]);
+    expect(toBurn(s)).toBe(0);
+    for (const l of LEVELS.slice(3)) {
+      const lent = createGame(l, { gift: true });
+      expect(lent.lanes.flat()).toHaveLength(createGame(l).lanes.flat().length + 1);
+      expect(toBurn(lent)).toBeLessThan(toBurn(createGame(l)));
+    }
+    expect(createGame(LEVELS[0]!, { gift: true })).toEqual(createGame(LEVELS[0]!));
+    const lost = taps(game(['111111', '222222'], ['1:1 1:1', '2:1', ''], { gift: true }), 0, 1, 0, 2).state;
+    expect(lost.status).toBe('lost');
+    expect(step(lost, { type: 'rewind' }).state.gift).toBe(true);
+  });
+});
+
 describe('shapes', () => {
   const at = (kinds: Kind[]) => burnCells(24, kinds, 7, 49).map((c) => [(c % 7) - 3, Math.floor(c / 7) - 3].join());
   it('every luck burns its own cells', () => {
@@ -137,7 +209,7 @@ describe('shapes', () => {
     for (const a of [0, 1, 2, 3, 4] as Kind[]) for (const b of [0, 1, 2, 3, 4] as Kind[]) if (a !== b) expect(at([a, b]).length).toBeGreaterThan(Math.max(SHAPES[a].length, SHAPES[b].length));
   });
 
-  const shaped = (rows: string[], lanes: string[]) => game(rows, lanes, { mode: 'shape' });
+  const shaped = (rows: string[], lanes: string[]) => game(rows, lanes);
   it('in the game, exactly those cells burn', () => {
     // The 0 in the middle is opened from above by an ordinary run of 2.
     const rows = ['1112111', '1112111', '1110111', '1111111', '1111111'];
@@ -159,9 +231,10 @@ describe('shapes', () => {
   });
   it('the inherited shape burns too, together with its own', () => {
     let seen = 0;
-    for (const l of LEVELS.slice(2)) {
+    for (const [n, l] of LEVELS.entries()) {
+      const room = roomsOf(l);
       let s = createGame(l);
-      for (const lane of duo(s).order) {
+      for (const lane of good[n]!) {
         const r = step(s, { type: 'tap', lane });
         let shapes: Kind[] = [];
         let tags = [...s.tags];
@@ -172,7 +245,7 @@ describe('shapes', () => {
           }
           if (e.type === 'hit' && e.chain) {
             tags[e.cell] = null;
-            const due = burnCells(e.cell, shapes, s.cols, tags.length).filter((c) => tags[c] !== null);
+            const due = burnCells(e.cell, shapes, s.cols, tags.length).filter((c) => isTag(tags[c]!) && room[c] === room[e.cell]);
             const burnt = r.events.slice(i + 1, i + 1 + due.length).map((x) => (x.type === 'burn' ? x.cell : -1));
             expect(burnt).toEqual(due);
             for (const c of due) tags[c] = null;
@@ -184,9 +257,6 @@ describe('shapes', () => {
       }
     }
     expect(seen).toBeGreaterThan(10);
-  });
-  it('plain fire is the same for everybody and passes nothing on', () => {
-    for (const l of LEVELS) expect(bold(createGame(l, { mode: 'plain' })).pairs).toEqual([]);
   });
 });
 
@@ -201,39 +271,55 @@ describe('talismans nobody needs', () => {
     expect(state.taps).toEqual([0]);
   });
   it('a live game never shows a dead head, and what was not played is counted', () => {
-    for (const l of LEVELS) for (const mode of MODES) {
-      let s = createGame(l, { mode });
+    for (const [n, l] of LEVELS.entries()) {
+      let s = createGame(l);
       const units = s.lanes.flat().length;
       let gone = 0;
-      for (const lane of bold(s).order) {
+      for (const lane of good[n]!) {
         const r = step(s, { type: 'tap', lane });
         gone += only(r.events, 'discard').length;
         s = r.state;
         for (const lane of s.lanes) if (lane[0]) expect(s.tags).toContain(lane[0].kind);
       }
-      expect(s.status).toBe('won');
       expect(saved(s)).toBe(gone);
       expect(saved(s)).toBe(units - s.taps.length);
-      if (mode === 'off') expect(saved(s)).toBe(0);
     }
   });
 });
 
 describe('determinism', () => {
   it('the same order gives the same states and events, and states survive JSON', () => {
+    for (const def of LEVELS) {
+      const { order } = play(board(def), random, seeded(def.id));
+      let a = createGame(def);
+      let b = createGame(def);
+      for (const lane of order) {
+        const x = step(a, { type: 'tap', lane });
+        const y = step(JSON.parse(JSON.stringify(b)) as GameState, { type: 'tap', lane });
+        expect(y).toEqual(x);
+        a = x.state;
+        b = y.state;
+      }
+      expect(replay(createGame(def), order)).toEqual(a);
+    }
+  });
+  it('the quick copy of the rules that the bots use agrees with the game', () => {
     for (const def of LEVELS)
-      for (const mode of MODES) {
-        const { order } = random(createGame(def, { mode }), seeded(def.id));
-        let a = createGame(def, { mode });
-        let b = createGame(def, { mode });
-        for (const lane of order) {
-          const x = step(a, { type: 'tap', lane });
-          const y = step(JSON.parse(JSON.stringify(b)) as GameState, { type: 'tap', lane });
-          expect(y).toEqual(x);
-          a = x.state;
-          b = y.state;
+      for (let seed = 1; seed <= 40; seed++) {
+        const b = board(def);
+        const rng = seeded(seed);
+        let s = createGame(def);
+        let p = b.start;
+        while (s.status === 'playing') {
+          const moves = b.moves(p);
+          const lane = moves[rng(moves.length)]!;
+          const r = step(s, { type: 'tap', lane });
+          s = r.state;
+          p = b.tap(p, lane);
+          expect([p.left, b.short(p), p.held.length, p.status, p.tapPairs]).toEqual([
+            s.tags.filter(isTag).length, toBurn(s), s.slots.filter(Boolean).length, s.status === 'won' ? 1 : s.status === 'lost' ? -1 : 0, only(r.events, 'ignite').filter((e) => e.shapes.length > 1).length,
+          ]);
         }
-        expect(replay(createGame(def, { mode }), order)).toEqual(a);
       }
   });
   it('a step leaves the old state alone', () => {
@@ -245,44 +331,52 @@ describe('determinism', () => {
 });
 
 describe('levels', () => {
-  it('twelve, three lanes each, shares equal to tags for every colour', () => {
+  it('twelve, three lanes each; the talismans are enough on 1–3 and never from 4 on', () => {
     expect(LEVELS.map((l) => l.id)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
     expect([...STRONG]).toEqual([10]);
     for (const l of LEVELS) {
       const s = createGame(l);
       expect(s.lanes).toHaveLength(3);
       expect(new Set(l.rows.map((r) => r.length)).size).toBe(1);
+      const tags = s.tags.filter(isTag);
       for (const k of [0, 1, 2, 3, 4]) {
         const share = s.lanes.flat().reduce((n, u) => n + (u.kind === k ? u.share : 0), 0);
-        expect(share, `level ${l.id} kind ${k}`).toBe(s.tags.filter((t) => t === k).length);
+        expect(share, `level ${l.id} kind ${k}`).toBeLessThanOrEqual(tags.filter((t) => t === k).length);
+      }
+      if (l.id < 4) expect(toBurn(s)).toBe(0);
+      else {
+        expect(toBurn(s) / tags.length, `level ${l.id}`).toBeGreaterThan(0.2);
+        expect(new Set(roomsOf(l).filter((r) => r >= 0)).size).toBeGreaterThan(1);
       }
       for (const lane of s.lanes) expect(lane.length).toBeLessThanOrEqual(7);
     }
   });
-  it('every level can be won without help, with fire and without', () => {
-    for (const l of LEVELS) for (const mode of MODES) {
-      const order = solve(createGame(l, { mode }));
-      expect(order, `level ${l.id}`).not.toBeNull();
-      expect(replay(createGame(l, { mode }), order!).status).toBe('won');
+  it('levels 1–3 are won in any order, and level 3 always catches fire', () => {
+    for (const l of LEVELS.slice(0, 3)) expect(anyOrder(board(l)).losable, `level ${l.id}`).toBe(false);
+    expect(anyOrder(board(LEVELS[2]!)).minFires).toBeGreaterThanOrEqual(1);
+  });
+  it('every level can be won without help and without parking a third, but not with fewer pairs than it asks for', () => {
+    for (const l of LEVELS) {
+      const b = board(l);
+      const found = solve(b, { parked: 2 }).order;
+      expect(found, `level ${l.id}`).not.toBeNull();
+      expect(replay(createGame(l), found!).status).toBe('won');
+      const least = l.id < 4 ? 0 : l.id < 7 ? 1 : l.id < 10 ? 2 : 3;
+      if (least) expect(solve(b, { pairs: least - 1 }), `level ${l.id}`).toMatchObject({ order: null, done: true });
+    }
+  }, 120_000);
+  it('from level 4 on just sending never wins, and chance hardly ever', () => {
+    for (const l of LEVELS.slice(3)) {
+      const b = board(l);
+      expect(average(many(b, sender, 300)).win, `level ${l.id}`).toBe(0);
+      expect(average(many(b, random, 300)).win, `level ${l.id}`).toBeLessThan(l.id < 7 ? 0.4 : l.id < 10 ? 0.15 : 0.05);
     }
   });
-  it('levels 1–5 are won in any order, and level 3 always catches fire', () => {
-    for (const l of LEVELS.slice(0, 5)) for (const mode of MODES) expect(exhaust(createGame(l, { mode })).losable, `level ${l.id}`).toBe(false);
-    for (const mode of ['shape', 'plain'] as const) expect(exhaust(createGame(LEVELS[2]!, { mode })).minIgnitions).toBeGreaterThanOrEqual(1);
-  });
-  it('careless play loses some from level 6 and a lot on 10 and 12; foresight wins everything in every mode', () => {
-    const wins = LEVELS.map((l) => Array.from({ length: 200 }, (_, i) => random(createGame(l), seeded(i + 1))).filter((p) => p.won).length / 200);
-    for (const [id, low, high] of [[6, 0.8, 0.96], [7, 0.8, 0.96], [8, 0.65, 0.87], [9, 0.65, 0.87], [10, 0.35, 0.65], [12, 0.15, 0.45]] as const) {
-      expect(wins[id - 1], `level ${id}`).toBeGreaterThan(low);
-      expect(wins[id - 1], `level ${id}`).toBeLessThan(high);
-    }
-    for (const l of LEVELS) for (const mode of MODES) for (const bot of [bold, duo]) expect(bot(createGame(l, { mode })).won, `level ${l.id} ${mode}`).toBe(true);
-  });
-  it('from level 3 on, parking no more than two talismans is enough for a named pair', () => {
-    for (const l of LEVELS.slice(2)) {
-      const play = duo(createGame(l));
-      expect(play.pairs.length, `level ${l.id}`).toBeGreaterThanOrEqual(1);
-      expect(play.peak).toBeLessThanOrEqual(2);
+  it('from level 6 on, one pair and then just sending usually loses', () => {
+    for (const l of LEVELS.slice(5)) {
+      const { plays } = afterFirst(board(l), owner(2), 60);
+      expect(plays.length, `level ${l.id}`).toBeGreaterThan(5);
+      expect(average(plays).win, `level ${l.id}`).toBeLessThan(0.4);
     }
   });
   it('ten pairs, ten names', () => {

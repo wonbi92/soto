@@ -14,6 +14,9 @@ interface Tone {
 
 export class Sound {
   muted = false;
+  /** Above 1 the play is being hurried along, and most sounds are left out. */
+  rate = 1;
+  private lastQuick = 0;
   private ctx: AudioContext | null = null;
   private out: AudioNode | null = null;
   private hiss: AudioBuffer | null = null;
@@ -38,6 +41,10 @@ export class Sound {
 
   private run(play: (ctx: AudioContext, out: AudioNode) => void): void {
     if (this.muted || !this.ctx || !this.out || this.ctx.state !== 'running') return;
+    if (this.rate > 1) {
+      if (this.ctx.currentTime - this.lastQuick < 0.045) return;
+      this.lastQuick = this.ctx.currentTime;
+    }
     try {
       play(this.ctx, this.out);
     } catch {
@@ -141,6 +148,14 @@ export class Sound {
     this.tone({ f: 523, to: 784, type: 'sine', dur: 0.2, gain: 0.16 });
     this.tone({ f: 1175, to: 784, type: 'sine', dur: 0.2, gain: 0.12 });
     [784, 1175, 1568].forEach((f, i) => this.tone({ f, dur: 0.6 - i * 0.1, gain: 0.13, at: 0.2 }));
+  }
+  /** A shape is laid on the board. */
+  stamp(n: number): void {
+    this.tone({ f: pitch(Math.min(n, 9), 196), type: 'sine', dur: 0.09, gain: 0.16 });
+  }
+  /** Fire goes from one talisman to the next. */
+  pass(seconds: number): void {
+    this.sweep(400, 1700, seconds, 0.3);
   }
   /** The `n`-th talisman that was never needed goes away. */
   spare(n: number): void {

@@ -1,32 +1,59 @@
-/** `npm run sim [plays]`: how three ways of playing fare on every level, in every mode, and which pairs of lucks fire. */
+/** `npm run sim [plays]`: what every level asks for, how the ways of playing fare on it, and which pairs of lucks fire. */
 import { LEVELS, PAIR_NAMES } from '../src/content';
-import { createGame, SHAPES, type Kind, type Mode } from '../src/core';
-import { exhaust, solve } from './bot';
-import { measure, type Row } from './measure';
+import { createGame, roomsOf, seeded, step, toBurn } from '../src/core';
+import { anyOrder, board, fewestPairs, owner, play, solve } from './bot';
+import { average, measure } from './measure';
 
-const plays = Number(process.argv[2] ?? 500);
-const cell = (r: Row) =>
-  `${(100 * r.win).toFixed(0).padStart(3)}% ${r.taps.toFixed(1).padStart(4)}t ${r.ignitions.toFixed(1)}f ${r.pairs.toFixed(1)}p(${(100 * r.paired).toFixed(0).padStart(3)}%) ${r.burnt.toFixed(0).padStart(2)}b ${r.saved.toFixed(1)}s x${r.best}`;
+const plays = Number(process.argv[2] ?? 1000);
+const pct = (x: number) => `${(100 * x).toFixed(x > 0 && x < 0.01 ? 1 : 0)}%`;
+const line = (cells: (string | number)[]) => console.log(`| ${cells.join(' | ')} |`);
+const head = (cells: string[]) => (line(cells), line(cells.map(() => '---')));
 
-const count = new Map<string, Record<string, number[]>>();
-for (const mode of ['shape', 'plain', 'off'] as Mode[]) {
-  console.log(`\nmode ${mode}: win, taps, ignitions, pairs (plays with one), tags burned, talismans saved when won, longest chain (${plays} plays)`);
-  for (const def of LEVELS) {
-    const m = measure(def, mode, plays);
-    const game = createGame(def, { mode });
-    const x = def.id < 6 ? exhaust(game) : null;
-    const all = x ? ` | ${x.losable ? 'CAN BE LOST' : 'any order wins'}, at least ${x.minIgnitions}f ${x.minPairs}p` : '';
-    console.log(`${String(def.id).padStart(2)} | random ${cell(m.random)} | safe ${cell(m.safe)} | parks two ${cell(m.duo)} | holds ${cell(m.bold)} | ${solve(game) ? 'solvable' : 'NOT SOLVABLE'}${all}`);
-    if (mode === 'shape')
-      for (const [bot, list] of Object.entries(m.raw))
-        for (const p of list.flatMap((r) => r.pairs)) {
-          const row = (count.get(p.join('')) ?? count.set(p.join(''), {}).get(p.join('')))!;
-          (row[bot] ??= LEVELS.map(() => 0))[def.id - 1]! += 1 / list.length;
-        }
-  }
+console.log('What a level asks for');
+head(['level', 'board', 'rooms', 'colours', 'tags', 'talismans', 'share', 'to burn', 'by colour', 'lanes']);
+for (const l of LEVELS) {
+  const s = createGame(l);
+  const tags = l.rows.join('').replace(/[.#]/g, '').length;
+  const units = s.lanes.flat();
+  const share = units.reduce((n, u) => n + u.share, 0);
+  const by = [0, 1, 2, 3, 4].map((k) => l.rows.join('').split(String(k)).length - 1 - units.reduce((n, u) => n + (u.kind === k ? u.share : 0), 0));
+  line([l.id, `${s.cols}×${l.rows.length}`, new Set(roomsOf(l).filter((r) => r >= 0)).size, new Set(units.map((u) => u.kind)).size, tags, units.length, share, toBurn(s), by.map((n, k) => (n ? `${'연재공건액'[k]}${n}` : '')).filter(Boolean).join(' ') || '-', s.lanes.map((x) => x.length).join('+')]);
 }
-console.log('\npairs per play, level 1 to 12');
-for (const [key, name] of Object.entries(PAIR_NAMES))
-  for (const bot of ['random', 'safe', 'duo', 'bold'])
-    console.log(`${name.padEnd(5, '　')} ${bot.padEnd(6)} ${(count.get(key)?.[bot] ?? LEVELS.map(() => 0)).map((n) => (n ? n.toFixed(1) : '·').padStart(4)).join('')}`);
-console.log(`\ncells per shape: ${Object.entries(SHAPES).map(([k, s]) => `${['연애', '재물', '공부', '건강', '액막이'][Number(k) as Kind]} ${s.length}`).join(', ')}`);
+
+console.log(`\nWins (${plays} plays for the quick ones)`);
+head(['level', 'random', 'just sending', 'owner looks 2 ahead', '3 ahead', '5 ahead', 'after first pair, sending (owner start)', '(random start)', 'fewest pairs', 'parks ≤2']);
+const rows = LEVELS.map((l) => ({ l, m: measure(l, plays), b: board(l) }));
+for (const { l, m, b } of rows) {
+  const after = ({ plays: p, tried }: typeof m.after) => `${pct(average(p).win)} of ${p.length}/${tried}`;
+  line([l.id, pct(m.random.win), pct(m.sender.win), pct(m.owner2.win), pct(m.owner3.win), pct(m.owner5.win), after(m.after), after(m.afterRandom), fewestPairs(b) ?? '?', solve(b, { parked: 2 }).order ? 'wins' : 'NO']);
+}
+for (const l of LEVELS.slice(0, 3)) {
+  const x = anyOrder(board(l));
+  console.log(`level ${l.id}: ${x.losable ? 'CAN BE LOST' : 'any order wins'}, at least ${x.minFires} fires`);
+}
+
+console.log('\nPer play: taps, fires, pairs, tags burned');
+head(['level', 'random', 'owner 3 ahead', 'owner 5 ahead', 'to burn / burned by owner 5']);
+for (const { l, m } of rows) {
+  const f = (r: typeof m.random) => `${r.taps.toFixed(1)} · ${r.fires.toFixed(1)} · ${r.pairs.toFixed(1)} · ${r.burnt.toFixed(0)}`;
+  line([l.id, f(m.random), f(m.owner3), f(m.owner5), l.id > 3 ? (toBurn(createGame(l)) / m.owner5.burnt).toFixed(2) : '-']);
+}
+
+console.log('\nPairs per owner play (3 ahead)');
+head(['pair', ...LEVELS.map((l) => String(l.id))]);
+const count = new Map<string, number[]>();
+for (const { l, b } of rows)
+  for (let i = 0; i < 40; i++) {
+    let s = createGame(l);
+    for (const lane of play(b, owner(2), seeded(i + 1)).order) {
+      const r = step(s, { type: 'tap', lane });
+      for (const e of r.events)
+        if (e.type === 'ignite' && e.shapes.length > 1) {
+          const key = [...e.shapes].sort().join('');
+          const row = count.get(key) ?? count.set(key, LEVELS.map(() => 0)).get(key)!;
+          row[l.id - 1]! += 1 / 40;
+        }
+      s = r.state;
+    }
+  }
+for (const [key, name] of Object.entries(PAIR_NAMES)) line([name, ...(count.get(key) ?? LEVELS.map(() => 0)).map((n) => (n ? n.toFixed(1) : '·'))]);

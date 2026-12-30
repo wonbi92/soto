@@ -9,26 +9,52 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { LEVELS, pairName } from '../src/content';
-import { createGame, step, type GameEvent, type GameState } from '../src/core';
-import { bold, duo, movesOf, pairsOf, solve } from './bot';
+import { createGame, seeded, step, toBurn, type GameEvent, type GameState, type Kind } from '../src/core';
+import { board, owner, play, sender, solve } from './bot';
 
 const { chromium } = createRequire(import.meta.url)('playwright');
 const SHOTS = process.env.SMOKE_SHOTS ?? mkdtempSync(join(tmpdir(), 'soto-smoke-'));
 mkdirSync(SHOTS, { recursive: true });
 const PAGE = pathToFileURL(resolve('dist/artifact/index.html')).href;
-const KEY = 'aekmagi-fire-2';
+const KEY = 'aekmagi-fire-3';
 const problems: string[] = [];
 const ok = (text: string) => console.log(`ok · ${text}`);
 const game = (id: number, options = {}) => createGame(LEVELS[id - 1]!, options);
 
-/** The quickest way to lose a level, if there is one. */
-function jam(s: GameState): number[] | null {
-  if (s.status === 'lost') return s.taps;
-  for (const m of movesOf(s).sort((a, b) => b.state.slots.filter(Boolean).length - a.state.slots.filter(Boolean).length)) {
-    const found = jam(m.state);
-    if (found) return found;
+const pairsOf = (events: GameEvent[]): Kind[][] => events.flatMap((e) => (e.type === 'ignite' && e.shapes.length > 1 ? [e.shapes] : []));
+/** How somebody plays who looks well ahead. */
+const wise = (id: number): number[] => {
+  const b = board(LEVELS[id - 1]!);
+  for (let seed = 1; ; seed++) {
+    const p = play(b, owner(4, seed === 1 ? 0 : 4), seeded(seed));
+    if (p.won) return p.order;
   }
-  return null;
+};
+/** A way to fill every slot. */
+function jam(id: number): number[] {
+  const b = board(LEVELS[id - 1]!);
+  const seen = new Set<string>();
+  const go = (p: typeof b.start, order: number[]): number[] | null => {
+    if (p.held.length === 4) return order;
+    if (p.status || seen.has(b.key(p))) return null;
+    seen.add(b.key(p));
+    for (const [l, q] of b.moves(p).map((l) => [l, b.tap(p, l)] as const).sort((x, y) => y[1].held.length - x[1].held.length)) {
+      const found = go(q, [...order, l]);
+      if (found) return found;
+    }
+    return null;
+  };
+  const order = go(b.start, []);
+  assert(order, `level ${id} can fill every slot`);
+  return order;
+}
+/** Just sending until the talismans run out. */
+function runOut(id: number): number[] {
+  const b = board(LEVELS[id - 1]!);
+  for (let seed = 1; ; seed++) {
+    const p = play(b, sender, seeded(seed));
+    if (!p.won && !p.full) return p.order;
+  }
 }
 
 interface Frame { at: number; data: string }
@@ -50,6 +76,11 @@ class Phone {
   state = (): Promise<GameState> => this.page.evaluate('window.__soto.state');
   idle = () => this.page.waitForFunction('!window.__soto.busy');
   wait = (ms: number) => this.page.waitForTimeout(ms);
+  /** A busy browser takes a moment to pass on what the page has just stored. */
+  async reload(): Promise<void> {
+    await this.wait(300);
+    await this.page.reload();
+  }
   async tap(selector: string): Promise<void> {
     const box = await this.page.locator(selector).first().boundingBox();
     assert(box, `${selector} is on screen`);
@@ -59,7 +90,7 @@ class Phone {
   async start(id: number, more = {}): Promise<void> {
     const save = { level: id, taps: [], cleared: Array.from({ length: id - 1 }, (_, i) => i + 1), ...more };
     await this.page.evaluate(([k, s]: string[]) => localStorage.setItem(k!, s!), [KEY, JSON.stringify(save)]);
-    await this.page.reload();
+    await this.reload();
     await this.wait(700);
   }
   /** Taps lanes in order; the page must agree with the engine straight after each tap, whatever is still playing. */
@@ -78,22 +109,23 @@ class Phone {
     await this.idle();
     await this.wait(550);
     const cells: number[] = await this.page.evaluate('[...document.querySelectorAll(".tag")].map((t) => Number(t.dataset.cell)).sort((a, b) => a - b)');
-    assert.deepEqual(cells, s.tags.flatMap((t, c) => (t === null ? [] : [c])), 'the tags on screen');
+    assert.deepEqual(cells, s.tags.flatMap((t, c) => (t === null || t === -1 ? [] : [c])), 'the tags on screen');
     const deep: number = await this.page.locator('.tag.deep').count();
     const inner = (c: number) => c >= s.cols && c < s.tags.length - s.cols && c % s.cols > 0 && c % s.cols < s.cols - 1;
-    const covered = s.tags.filter((t, c) => t !== null && inner(c) && [c - 1, c + 1, c - s.cols, c + s.cols].every((n) => s.tags[n] !== null)).length;
+    const covered = s.tags.filter((t, c) => t !== null && t !== -1 && inner(c) && [c - 1, c + 1, c - s.cols, c + s.cols].every((n) => s.tags[n] !== null)).length;
     assert.equal(deep, covered, 'covered tags are dim, the others are not');
     const stuck: string[] = await this.page.evaluate('[...document.querySelectorAll(".stuck.waiting b")].map((b) => b.textContent)');
     assert.deepEqual(stuck.map(Number).sort(), s.slots.filter((t) => t !== null).map((t) => t.left).sort(), 'the waiting talismans on screen');
+    if (toBurn(createGame(s.def))) assert.equal(await this.page.locator('.goal b').textContent(), String(toBurn(s) || '✓'), 'what still has to burn');
   }
   async fits(where: string): Promise<void> {
-    const bad: string[] = await this.page.evaluate(`[...document.querySelectorAll('.tag, .head, .next, .stuck, .go, .box, .pick, .icon, .mode, .panel h2, .panel p')].filter((el) => el.offsetParent).flatMap((el) => {
+    const bad: string[] = await this.page.evaluate(`[...document.querySelectorAll('.tag, .head, .next, .stuck, .go, .box, .pick, .icon, .goal, .luck, .entry, .panel h2, .panel p')].filter((el) => el.offsetParent).flatMap((el) => {
       const r = el.getBoundingClientRect();
       return r.top < -1 || r.left < -1 || r.bottom > innerHeight + 1 || r.right > innerWidth + 1 || el.scrollWidth > el.clientWidth + 6 && el.clientWidth ? [el.className + ' ' + el.textContent] : [];
     })`);
     assert.deepEqual(bad, [], `${this.tag} ${where}: everything is on screen`);
-    const [board, gate] = await this.page.evaluate('[document.querySelector(".tags").getBoundingClientRect().bottom, document.querySelector(".gate").getBoundingClientRect().top]');
-    assert(board <= gate, `${this.tag} ${where}: the house stands clear of the gate`);
+    const [house, strip] = await this.page.evaluate('[document.querySelector(".tags").getBoundingClientRect().bottom, document.querySelector(".strip").getBoundingClientRect().top]');
+    assert(house <= strip, `${this.tag} ${where}: the house stands clear of the strip`);
   }
   /** Every painted frame, with its time in milliseconds, while `act` runs. */
   async film(act: () => Promise<void>): Promise<Frame[]> {
@@ -135,7 +167,7 @@ for (const [width, height] of [[390, 844], [360, 640]] as const) {
   await phone.shot('01-open');
 
   // A whole level, tapping faster than the animation.
-  let won = await phone.play(game(1), solve(game(1))!, 120);
+  let won = await phone.play(game(1), solve(board(LEVELS[0]!)).order!, 120);
   assert.equal(won.state.status, 'won');
   await phone.shot('02-fast-taps');
   await phone.page.waitForSelector('.panel .go');
@@ -148,87 +180,166 @@ for (const [width, height] of [[390, 844], [360, 640]] as const) {
   assert.equal((await phone.state()).def.id, 2);
   ok(`${width}: level 1 won with overlapping taps, level 2 opens with one tap`);
 
-  // The first pair a careful player can plan: two parked on level 4, one lights the other.
+  // The first pair somebody who looks ahead makes on level 4, beat by beat.
   {
     await phone.start(4);
+    await phone.fits('level 4');
+    await phone.shot('04-level4');
     let s = game(4);
-    for (const lane of duo(s).order) {
-      const r = step(s, { type: 'tap', lane });
-      const [pair] = pairsOf(r.events);
+    for (const lane of wise(4)) {
+      const { state: next, events } = step(s, { type: 'tap', lane });
+      const [pair] = pairsOf(events);
       if (!pair) {
-        s = (await phone.play(s, [lane], 40)).state;
+        s = (await phone.play(s, [lane], 0)).state;
+        await phone.idle();
         continue;
       }
       await phone.settled(s);
-      await phone.shot('06-before-pair');
+      await phone.shot('05-before-pair');
+      const beats: string[] = [];
+      const t0 = Date.now();
+      const note = (what: string) => beats.push(`${what} ${Date.now() - t0}`);
       const frames = await phone.film(async () => {
         await phone.play(s, [lane], 0);
-        await phone.page.waitForSelector('.pair');
-        await phone.wait(450);
-        assert.equal(await phone.page.locator('.pair b').textContent(), pairName(pair));
-        await phone.idle();
-        await phone.wait(400);
+        await phone.page.waitForSelector('.line.pair');
+        note('pair and name');
+        assert.equal(await phone.page.locator('.line.pair b').textContent(), pairName(pair));
+        assert.equal(await phone.page.locator('.line.pair .pic').count(), 3);
+        await phone.page.waitForFunction('!document.querySelector("#app").classList.contains("hush")');
+        note('burning');
+        await phone.page.waitForSelector('.line.recap');
+        note('recap');
+        await phone.wait(300);
       });
-      await sheet(browser, frames, `${width}-07-pair-sheet.png`);
-      ok(`${width}: ${pairName(pair)} on level 4 (${Math.round(frames.at(-1)!.at - frames[0]!.at)} ms)`);
+      await sheet(browser, frames, `${width}-06-pair-sheet.png`, 24);
+      await phone.shot('07-recap');
+      const burnt = events.filter((e) => e.type === 'burn').length;
+      const text = await phone.page.locator('.line.recap').textContent();
+      assert(text.includes(pairName(pair)) && text.includes(`${burnt}개`), text);
+      await phone.settled(next);
+      await phone.page.waitForSelector('.line.need', { timeout: 4000 });
+      ok(`${width}: ${pairName(pair)} on level 4: ${beats.join(', ')} ms; then the recap, then what is short again`);
+
+      // The same again: known by now, so quicker; and a tap on the house makes short work of it.
+      await phone.page.evaluate(([k, taps]: string[]) => { const x = JSON.parse(localStorage.getItem(k!)!); x.taps = JSON.parse(taps!); localStorage.setItem(k!, JSON.stringify(x)); }, [KEY, JSON.stringify(s.taps)]);
+      await phone.reload();
+      await phone.wait(500);
+      assert.deepEqual(await phone.state(), s, 'back before the pair');
+      let t = Date.now();
+      await phone.play(s, [lane], 0);
+      await phone.page.waitForSelector('.line.recap');
+      const again = Date.now() - t;
+      assert(again < Number(beats.at(-1)!.split(' ').at(-1)), 'the second time is quicker');
+      await phone.reload();
+      await phone.page.evaluate(([k, taps]: string[]) => { const x = JSON.parse(localStorage.getItem(k!)!); x.taps = JSON.parse(taps!); localStorage.setItem(k!, JSON.stringify(x)); }, [KEY, JSON.stringify(s.taps)]);
+      await phone.reload();
+      await phone.wait(500);
+      t = Date.now();
+      await phone.play(s, [lane], 0);
+      await phone.page.waitForSelector('.line.wake');
+      await phone.tap('.scene');
+      await phone.page.waitForSelector('.line.recap');
+      const hurried = Date.now() - t;
+      assert(hurried < again, 'a tap on the house hurries it along');
+      await phone.settled(next);
+      ok(`${width}: the second time ${again} ms, hurried ${hurried} ms`);
+
+      // The notebook knows this one now.
+      await phone.tap('[aria-label="설정"]');
+      await phone.wait(300);
+      await phone.fits('settings');
+      assert.equal(await phone.page.locator('.entry').count(), 10);
+      const known: string[] = await phone.page.locator('.entry:not(.dark) b').allTextContents();
+      assert(known.includes(pairName(pair)));
+      await phone.shot('08-notebook');
+      ok(`${width}: the notebook shows ${known.join(', ')} and ${10 - known.length} shadows`);
       break;
     }
   }
 
+  // Lanes stay open during a chain: the engine is ahead, the page catches up.
   await phone.start(3);
-  await phone.shot('04-level3');
-  won = await phone.play(game(3), bold(game(3)).order, 700);
+  await phone.play(game(3), solve(board(LEVELS[2]!)).order!, 150);
   await phone.page.waitForSelector('.panel .go');
-  ok(`${width}: level 3 won with fire`);
+  ok(`${width}: level 3 won, tapping on through its fire`);
 
   // The richest chain of level 12, filmed.
   {
-    const { order } = bold(game(12));
+    const order = wise(12);
     let s = game(12);
     let best = { n: 0, at: 0 };
     order.forEach((lane, i) => {
       const r = step(s, { type: 'tap', lane });
-      const n = r.events.filter((e) => e.type === 'ignite').length;
+      const n = r.events.filter((e) => e.type === 'ignite').length + pairsOf(r.events).length;
       if (n > best.n) best = { n, at: i };
       s = r.state;
     });
     await phone.start(12);
     await phone.fits('level 12');
-    await phone.shot('05-level12');
+    await phone.shot('09-level12');
     const before = await phone.play(game(12), order.slice(0, best.at), 40);
     await phone.settled(before.state);
-    await phone.shot('18-before-chain');
     let after!: { state: GameState; events: GameEvent[] };
     const frames = await phone.film(async () => {
       after = await phone.play(before.state, [order[best.at]!], 0);
-      await phone.idle();
-      await phone.wait(250);
+      await phone.page.waitForSelector('.line.recap');
+      await phone.wait(200);
     });
-    assert(after.events.some((e) => e.type === 'burn'));
-    await sheet(browser, frames, `${width}-18-chain-sheet.png`);
-    console.log(`     chain of ${best.n}: ${Math.round(frames.at(-1)!.at - frames[0]!.at)} ms, ${frames.length} frames`);
+    await sheet(browser, frames, `${width}-10-chain-sheet.png`, 24);
+    await phone.shot('11-chain-recap');
+    const n = after.events.filter((e) => e.type === 'ignite').length;
     if (after.state.status === 'playing') await phone.settled(after.state);
-    ok(`${width}: a chain of ${best.n} on level 12, screen and engine agree`);
+    ok(`${width}: a chain of ${n} on level 12 (${Math.round(frames.at(-1)!.at - frames[0]!.at)} ms), screen and engine agree`);
+  }
+
+  // Running out of talismans: the second way to lose.
+  {
+    await phone.start(5, { losses: { 5: 2 } });
+    const order = runOut(5);
+    const lost = await phone.play(game(5), order, 60);
+    await phone.page.waitForSelector('.panel .go.soft');
+    await phone.wait(400);
+    await phone.settled(lost.state);
+    await phone.fits('out of talismans');
+    assert.match(await phone.page.locator('.panel').textContent(), new RegExp(`부적이 다 떨어졌어요.*액 ${toBurn(lost.state)}개를.*까치가 부적 하나를`));
+    await phone.shot('12-ran-out');
+    await phone.tap('.panel .go.soft');
+    await phone.wait(300);
+    const back = step(lost.state, { type: 'rewind' }).state;
+    assert.deepEqual(await phone.state(), back);
+    await phone.settled(back);
+    await phone.play(back, order.slice(-3), 60);
+    await phone.page.waitForSelector('.panel .go');
+    await phone.wait(400);
+    await phone.tap('.panel .go');
+    await phone.wait(500);
+    assert.deepEqual(await phone.state(), game(5, { gift: true, rewound: true }));
+    await phone.fits('one talisman more');
+    await phone.shot('13-magpie-talisman');
+    await phone.reload();
+    await phone.wait(400);
+    assert.deepEqual(await phone.state(), game(5, { gift: true, rewound: true }), 'the talisman is still there after closing the page');
+    ok(`${width}: ran out, rewound, ran out again, the magpie brought a talisman`);
   }
 
   // Losing, the rewind, losing again, the magpie.
   await phone.start(10);
-  await phone.shot('08-strong');
-  const lose = jam(game(10))!;
+  await phone.shot('14-strong');
+  const lose = jam(10);
   let lost = await phone.play(game(10), lose, 250);
   assert.equal(lost.state.status, 'lost');
   await phone.page.waitForSelector('.panel .go.soft');
   await phone.wait(350);
   await phone.settled(lost.state);
   await phone.fits('loss');
-  await phone.shot('09-lost');
+  await phone.shot('15-full');
   await phone.tap('.panel .go.soft');
   await phone.wait(300);
   const back = step(lost.state, { type: 'rewind' }).state;
   assert.deepEqual(await phone.state(), back);
   await phone.settled(back);
-  await phone.shot('10-rewound');
-  await phone.page.reload();
+  await phone.shot('16-rewound');
+  await phone.reload();
   await phone.wait(600);
   assert.deepEqual(await phone.state(), back, 'closing the page loses nothing');
   lost = await phone.play(back, lose.slice(-3), 100);
@@ -241,81 +352,59 @@ for (const [width, height] of [[390, 844], [360, 640]] as const) {
   await phone.play(game(10, { rewound: true }), lose, 100);
   await phone.page.waitForSelector('.panel .help');
   await phone.wait(350);
-  await phone.shot('11-magpie-offer');
+  await phone.shot('17-magpie-offer');
   await phone.tap('.panel .go');
   await phone.wait(700);
   assert.equal((await phone.state()).slots.length, 5);
   await phone.fits('five slots');
-  await phone.shot('12-magpie-slot');
+  await phone.shot('18-magpie-slot');
   ok(`${width}: lost, rewound three taps, survived a reload, lost, same layout, magpie after the third loss`);
 
-  // The three-way switch; the other modes know nothing of the losses in this one.
-  for (const [mode, label] of [['plain', '불 켬'], ['off', '불 끔'], ['shape', '불 모양 켬']] as const) {
-    await phone.tap('.mode');
-    await phone.wait(300);
-    await phone.fits('settings');
-    if (mode === 'plain') await phone.shot('13-settings');
-    await phone.tap(`[data-mode="${mode}"]`);
-    await phone.wait(500);
-    const now = await phone.state();
-    assert.equal(now.mode, mode);
-    assert.equal(now.slots.length, mode === 'shape' ? 5 : 4);
-    assert.equal(now.rewound, mode === 'shape');
-    assert.equal((await phone.page.locator('.mode').textContent()).trim(), label);
-    assert.equal((await phone.page.locator('.head .pic').count()) > 0, mode === 'shape');
+  // A win that left talismans over.
+  for (let id = 4; id <= 12; id++) {
+    const order = wise(id);
+    const { state: end } = order.reduce((a, lane) => step(a.state, { type: 'tap', lane }), { state: game(id) } as { state: GameState });
+    if (end.def.lanes.join(' ').split(' ').length === end.taps.length) continue;
+    await phone.start(id);
+    await phone.play(game(id), order.slice(0, -1), 30);
+    await phone.idle();
+    await phone.play(await phone.state(), order.slice(-1), 0);
+    await phone.page.waitForSelector('.panel .saved');
+    assert.match(await phone.page.locator('.panel .saved').textContent(), /부적 \d+장 아꼈어요/);
+    await phone.wait(700);
+    await phone.fits('win with savings');
+    await phone.shot('20-saved');
+    ok(`${width}: talismans left over on level ${id} are counted`);
+    break;
   }
-  await phone.start(12, { mode: 'plain' });
-  await phone.play(game(12, { mode: 'plain' }), duo(game(12, { mode: 'plain' })).order.slice(0, 8), 200);
-  await phone.shot('13-plain');
-  await phone.start(12, { mode: 'off' });
-  const plain = await phone.play(game(12, { mode: 'off' }), solve(game(12, { mode: 'off' }))!, 90);
-  assert.equal(await phone.page.locator('.stuck.fire').count(), 0);
-  assert.equal(plain.state.status, 'won');
-  ok(`${width}: three modes, each with its own losses and rewind`);
-
-  // A win that left talismans over, and the best of the mode.
-  await phone.start(9);
-  const thrifty = duo(game(9)).order;
-  await phone.play(game(9), thrifty.slice(0, -1), 40);
-  await phone.idle();
-  await phone.play(await phone.state(), thrifty.slice(-1), 0);
-  await phone.page.waitForSelector('.spare');
-  await phone.wait(260);
-  await phone.shot('19-spare');
-  await phone.page.waitForSelector('.panel .saved');
-  assert.match(await phone.page.locator('.panel .saved').textContent(), /부적 \d+장 아꼈어요/);
-  await phone.wait(700);
-  await phone.fits('win with savings');
-  await phone.shot('20-saved');
-  ok(`${width}: unneeded talismans leave by themselves and are counted`);
 
   await phone.start(12);
-  await phone.play(game(12), duo(game(12)).order, 90);
+  await phone.play(game(12), wise(12), 60);
 
   // The end of level 12: the kite and the card.
-  await phone.page.waitForSelector('.kite:not([hidden])');
+  await phone.page.waitForSelector('.kite:not([hidden])', { timeout: 60000 });
   await phone.wait(1000);
-  await phone.shot('14-kite');
+  await phone.shot('21-kite');
   await phone.wait(1700);
-  await phone.shot('15-kite-away');
+  await phone.shot('22-kite-away');
   await phone.page.waitForSelector('.papers .card');
   await phone.wait(600);
   await phone.fits('the end');
-  await phone.shot('16-end');
+  await phone.shot('23-end');
   await phone.tap('.panel .go');
   await phone.wait(300);
   await phone.fits('replay');
   assert.equal(await phone.page.locator('.pick:not([disabled])').count(), 12);
-  await phone.shot('17-replay');
+  await phone.shot('24-replay');
   ok(`${width}: the house is lit, the kite flies, the card is on the gate, every level can be replayed`);
 }
 
-// A save from the version before: it keeps what was cleared, starts the level over and gets the new mode.
+// A save from the version before: the first three levels are still the same, the fourth starts.
 const old = await Phone.open(browser, 390, 844);
-await old.page.evaluate(`localStorage.clear(); localStorage.setItem('aekmagi-fire-1', JSON.stringify({ level: 6, taps: [0, 1], rewound: false, cleared: [1, 2, 3, 4, 5], losses: {}, fire: false, sound: true, card: false }))`);
-await old.page.reload();
+await old.page.evaluate(`localStorage.clear(); localStorage.setItem('aekmagi-fire-2', JSON.stringify({ level: 9, taps: [0, 1], mode: 'off', cleared: [1, 2, 3, 4, 5, 6, 7, 8], losses: {}, sound: true, card: false }))`);
+await old.reload();
 await old.wait(500);
-assert.deepEqual(await old.state(), game(6));
+assert.deepEqual(await old.state(), game(4));
 ok('an old save moves over');
 
 // A host that forbids storage.

@@ -19,14 +19,12 @@ export const GEAR = svg('<path d="M4 7h9M19 7h1M4 17h1M11 17h9" stroke="currentC
 export const FLAME = svg('<path d="M12.500 1.500c1 4-4.500 6.500-5.800 11C5.500 17.500 8.500 22 12.300 22c4 0 7-3 6.700-7.200-.2-2.800-2-4.300-2.500-6.300-1 .8-1.600 1.700-1.700 3-2.300-2.500-1-6.500-2.300-10z"/>');
 /** Three wisps: this talisman would have to wait. */
 export const SMOKE = svg('<path d="M6 21c-3-3 2.500-5 0-8.500S7 7 5.500 4M12 21c-3-3.500 2.500-6 0-10s1.500-5 .5-8M18.500 21c-3-3 2.500-5 0-8.500S19.500 7 18 4" fill="none" stroke="currentColor" stroke-width="2.200" stroke-linecap="round"/>');
-/** An invented brush flourish: a roof stroke over a drop. Not a copy of any real talisman. */
-export const BRUSH = svg('<path d="M4 7c6-4 26-4 32 0M20 4v7M12 11c3 2 13 2 16 0" fill="none" stroke="#b3261e" stroke-width="2.600" stroke-linecap="round"/>', '0 0 40 14');
 
-const COLOURS = ['#d6447a', '#c9720c', '#2a6fd0', '#4f8f1c', '#7a48cc'];
+export const LUCK_COLOURS = ['#d6447a', '#c9720c', '#2a6fd0', '#4f8f1c', '#7a48cc'];
 /** Where a fire reaches, on a 5×5 field around the tag it takes off. Two lucks are drawn in their own colours. */
 export const pictogram = (kinds: readonly Kind[]): string => {
   const box = (x: number, y: number, fill: string, r = 1.1) => `<rect x="${10.4 + x * 5}" y="${10.4 + y * 5}" width="4.300" height="4.300" rx="${r}" fill="${fill}"/>`;
-  return svg(kinds.flatMap((k) => SHAPES[k].map(([x, y]) => box(x, y, COLOURS[k]!))).join('') + box(0, 0, '#5a1410', 2.2), '0 0 25 25');
+  return svg(kinds.flatMap((k) => SHAPES[k].map(([x, y]) => box(x, y, LUCK_COLOURS[k]!))).join('') + box(0, 0, '#5a1410', 2.2), '0 0 25 25');
 };
 
 export const MAGPIE = svg(
