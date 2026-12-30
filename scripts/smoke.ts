@@ -10,23 +10,23 @@ import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { LEVELS, pairName } from '../src/content';
 import { createGame, seeded, step, toBurn, type GameEvent, type GameState, type Kind } from '../src/core';
-import { board, CASUAL, casual, owner, play, sender, solve } from './bot';
+import { board, CASUAL, casual, play, sender } from './bot';
 
 const { chromium } = createRequire(import.meta.url)('playwright');
 const SHOTS = process.env.SMOKE_SHOTS ?? mkdtempSync(join(tmpdir(), 'soto-smoke-'));
 mkdirSync(SHOTS, { recursive: true });
 const PAGE = pathToFileURL(resolve('dist/artifact/index.html')).href;
-const KEY = 'aekmagi-fire-4';
+const KEY = 'aekmagi-fire-5';
 const problems: string[] = [];
 const ok = (text: string) => console.log(`ok · ${text}`);
 const game = (id: number, options = {}) => createGame(LEVELS[id - 1]!, options);
 
 const pairsOf = (events: GameEvent[]): Kind[][] => events.flatMap((e) => (e.type === 'ignite' && e.shapes.length > 1 ? [e.shapes] : []));
-/** How somebody plays who looks well ahead. */
+/** An order of taps that wins. */
 const wise = (id: number): number[] => {
   const b = board(LEVELS[id - 1]!);
   for (let seed = 1; ; seed++) {
-    const p = play(b, owner(4, seed === 1 ? 0 : 4), seeded(seed));
+    const p = play(b, casual(CASUAL.eager), seeded(seed));
     if (p.won) return p.order;
   }
 };
@@ -102,7 +102,9 @@ class Phone {
     await this.page.reload();
   }
   async tap(selector: string): Promise<void> {
-    const box = await this.page.locator(selector).first().boundingBox();
+    let box = await this.page.locator(selector).first().boundingBox();
+    // The lanes are drawn anew while a chain draws on them; ask again if it was just then.
+    for (let i = 0; !box && i < 5; i++) box = await this.page.locator(selector).first().boundingBox();
     assert(box, `${selector} is on screen`);
     await this.cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: box.x + box.width / 2, y: box.y + box.height / 2 }] });
     await this.cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
@@ -117,8 +119,20 @@ class Phone {
   async play(s: GameState, lanes: number[], pause = 60): Promise<{ state: GameState; events: GameEvent[] }> {
     let events: GameEvent[] = [];
     for (const lane of lanes) {
+      // A lane that fire is still going to call from: the tap only hurries that along.
+      const shown = (): Promise<number> => this.page.evaluate(`(() => { const l = document.querySelector('.lane:nth-child(${lane + 1})'); return l.querySelectorAll('.head:not(.none), .next').length + Number(l.querySelector('.more')?.dataset.more ?? 0); })()`);
+      const before = s;
       ({ state: s, events } = step(s, { type: 'tap', lane }));
-      await this.tap(`[data-lane="${lane}"]`);
+      for (let n = 0; (await shown()) !== before.lanes[lane]!.length; n++) {
+        assert(n < 100, 'the lane catches up');
+        await this.tap(`.lane:nth-child(${lane + 1}) .head`);
+        const now = await this.state();
+        // It may have caught up in the very moment of the tap, which then counts.
+        if (now.taps.length === before.taps.length) assert.deepEqual(now, before, 'a head about to be called is not played');
+        else break;
+        await this.wait(60);
+      }
+      if ((await this.state()).taps.length === before.taps.length) await this.tap(`[data-lane="${lane}"]`);
       assert.deepEqual(await this.state(), s, `level ${s.def.id}: the page agrees after tapping lane ${lane}`);
       await this.wait(pause);
     }
@@ -187,7 +201,7 @@ for (const [width, height] of [[390, 844], [360, 640]] as const) {
   await phone.shot('01-open');
 
   // A whole level, tapping faster than the animation.
-  let won = await phone.play(game(1), solve(board(LEVELS[0]!)).order!, 120);
+  let won = await phone.play(game(1), wise(1), 120);
   assert.equal(won.state.status, 'won');
   await phone.shot('02-fast-taps');
   await phone.page.waitForSelector('.panel .go');
@@ -298,7 +312,7 @@ for (const [width, height] of [[390, 844], [360, 640]] as const) {
 
   // Lanes stay open during a chain: the engine is ahead, the page catches up.
   await phone.start(3);
-  await phone.play(game(3), solve(board(LEVELS[2]!)).order!, 150);
+  await phone.play(game(3), wise(3), 150);
   await phone.page.waitForSelector('.panel .go');
   ok(`${width}: level 3 won, tapping on through its fire`);
 
@@ -306,15 +320,15 @@ for (const [width, height] of [[390, 844], [360, 640]] as const) {
   await phone.fits('level 6');
   await phone.shot('09-level6');
 
-  // The richest chain of level 12, filmed.
+  // A chain of six on level 12, or as near as it gets, filmed.
   {
-    const order = showy(12, (taps) => Math.max(...taps.map((e) => lit(e) + pairsOf(e).length)));
+    const order = showy(12, (taps) => Math.max(...taps.map((e) => (lit(e) > 6 ? 1 : lit(e) * 10 + e.filter((x) => x.type === 'join').length))));
     let s = game(12);
     let best = { n: 0, at: 0 };
     order.forEach((lane, i) => {
       const r = step(s, { type: 'tap', lane });
-      const n = r.events.filter((e) => e.type === 'ignite').length + pairsOf(r.events).length;
-      if (n > best.n) best = { n, at: i };
+      const n = lit(r.events);
+      if (n > best.n && n < 7) best = { n, at: i };
       s = r.state;
     });
     await phone.start(12);
@@ -325,6 +339,8 @@ for (const [width, height] of [[390, 844], [360, 640]] as const) {
     let after!: { state: GameState; events: GameEvent[] };
     const frames = await phone.film(async () => {
       after = await phone.play(before.state, [order[best.at]!], 0);
+      const links = lit(step(before.state, { type: 'tap', lane: order[best.at]! }).events);
+      for (let n = 2; n <= links; n++) await phone.page.waitForSelector(`.links[data-n="${n}"]`, { timeout: 15000 });
       await phone.page.waitForSelector('.line.recap');
       await phone.wait(200);
     });
@@ -332,7 +348,21 @@ for (const [width, height] of [[390, 844], [360, 640]] as const) {
     await phone.shot('11-chain-recap');
     const n = after.events.filter((e) => e.type === 'ignite').length;
     if (after.state.status === 'playing') await phone.settled(after.state);
-    ok(`${width}: a chain of ${n} on level 12 (${Math.round(frames.at(-1)!.at - frames[0]!.at)} ms), screen and engine agree`);
+    const first = Math.round(frames.at(-1)!.at - frames[0]!.at) - 200;
+    assert(n >= 5, 'long enough to be worth filming');
+    // Once more from the same place, hurried along from the second link on.
+    await phone.start(12, { taps: before.state.taps });
+    assert.deepEqual(await phone.state(), before.state);
+    const t = Date.now();
+    await phone.play(before.state, [order[best.at]!], 0);
+    await phone.page.waitForSelector('.links');
+    await phone.tap('.scene');
+    await phone.page.waitForSelector('.line.recap');
+    const text = await phone.page.locator('.line.recap').textContent();
+    assert(text.includes(`${n}연쇄`), text);
+    assert.equal(await phone.page.locator('.recap .luck').count(), n, 'every link is in the recap');
+    assert.equal(await phone.page.locator('.links').count(), 0, 'the counter goes when the recap comes');
+    ok(`${width}: a chain of ${n} on level 12, ${after.events.filter((e) => e.type === 'join').length} called from the lanes: ${first} ms, hurried ${Date.now() - t} ms, screen and engine agree`);
   }
 
   // Running out of talismans: the second way to lose.
@@ -407,7 +437,7 @@ for (const [width, height] of [[390, 844], [360, 640]] as const) {
   for (let id = 4; id <= 12; id++) {
     const order = wise(id);
     const { state: end } = order.reduce((a, lane) => step(a.state, { type: 'tap', lane }), { state: game(id) } as { state: GameState });
-    if (end.def.lanes.join(' ').split(' ').length === end.taps.length) continue;
+    if (end.def.lanes.join(' ').split(' ').length === end.played) continue;
     await phone.start(id);
     await phone.play(game(id), order.slice(0, -1), 30);
     await phone.idle();
@@ -442,12 +472,12 @@ for (const [width, height] of [[390, 844], [360, 640]] as const) {
   ok(`${width}: the house is lit, the kite flies, the card is on the gate, every level can be replayed`);
 }
 
-// A save from the version before: the first three levels are still the same, the fourth starts.
+// A save from the version before: the first two levels are still the same, the third starts.
 const old = await Phone.open(browser, 390, 844);
-await old.page.evaluate(`localStorage.clear(); localStorage.setItem('aekmagi-fire-3', JSON.stringify({ level: 9, taps: [0, 1], cleared: [1, 2, 3, 4, 5, 6, 7, 8], losses: {}, seen: { '02': 1 }, sound: true, card: false }))`);
+await old.page.evaluate(`localStorage.clear(); localStorage.setItem('aekmagi-fire-4', JSON.stringify({ level: 9, taps: [0, 1], cleared: [1, 2, 3, 4, 5, 6, 7, 8], losses: {}, seen: { '02': 1 }, sound: true, card: false }))`);
 await old.reload();
 await old.wait(500);
-assert.deepEqual(await old.state(), game(4));
+assert.deepEqual(await old.state(), game(3));
 await old.tap('[aria-label="설정"]');
 assert.deepEqual(await old.page.locator('.entry:not(.dark) b').allTextContents(), ['꽃편지'], 'and so does the notebook');
 ok('an old save moves over, notebook included');

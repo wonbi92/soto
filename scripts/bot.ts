@@ -1,12 +1,12 @@
 /** Ways of playing, from careless to thorough. They run on scripts/fast.ts, which plays by the same rules as the game. */
 import { createGame, type LevelDef } from '../src/core';
-import { Board, type Pos } from './fast';
+import { Board, type Join, type Pos } from './fast';
 
 export type Rng = (n: number) => number;
 type Pick = (b: Board, p: Pos, moves: number[], rng: Rng) => number;
 export interface Play { won: boolean; full: boolean; taps: number; fires: number; pairs: number; burnt: number; peak: number; order: number[]; end: Pos }
 
-export const board = (def: LevelDef): Board => new Board(def, createGame(def));
+export const board = (def: LevelDef, join?: Join): Board => new Board(def, createGame(def), join);
 
 export function play(b: Board, pick: Pick, rng: Rng, from = b.start, until: (p: Pos) => boolean = () => false): Play {
   let p = from;
@@ -71,68 +71,50 @@ export const owner = (depth: number, wobble = 4): Pick => (b, p, moves, rng) => 
   return pick;
 };
 
-/** Answers whether a position can still be won, and remembers. Null when it cannot be settled within the limit. */
-export function winnable(b: Board, limit = 3_000_000): (p: Pos) => boolean | null {
+/**
+ * Answers whether a position can still be won, and remembers. The houses are too big to look through every order, so it first plays on
+ * casually forty times, then searches a while. A win is a proof; `false` after `cut` rose is only a strong suspicion.
+ */
+export function winnable(b: Board, limit = 4000): { can: (p: Pos) => boolean; cut: number } {
   const memo = new Map<string, boolean>();
-  const go = (p: Pos): boolean | null => {
-    if (p.status) return p.status === 1;
-    const key = b.key(p);
-    const known = memo.get(key);
-    if (known !== undefined) return known;
-    if (memo.size > limit) return null;
-    const next = b.moves(p).map((l) => b.tap(p, l)).sort((x, y) => b.short(x) - b.short(y) || x.held.length - y.held.length);
-    let unsure = false;
-    for (const q of next) {
-      const won = go(q);
-      if (won) {
-        memo.set(key, true);
-        return true;
-      }
-      if (won === null) unsure = true;
-    }
-    if (unsure) return null;
-    memo.set(key, false);
-    return false;
+  const search = (start: Pos): boolean => {
+    const seen = new Set<string>();
+    const go = (p: Pos): boolean => {
+      if (p.status) return p.status === 1;
+      const key = b.key(p);
+      const known = memo.get(key);
+      if (known !== undefined) return known;
+      if (seen.has(key) || seen.size > limit) return false;
+      seen.add(key);
+      const next = b.moves(p).map((l) => b.tap(p, l)).sort((x, y) => b.short(x) - b.short(y) || x.held.length - y.held.length);
+      return next.some(go);
+    };
+    const won = go(start);
+    if (!won && seen.size > limit) result.cut++;
+    return won;
   };
-  return go;
+  const result = {
+    cut: 0,
+    can(p: Pos): boolean {
+      if (p.status) return p.status === 1;
+      const key = b.key(p);
+      let won = memo.get(key);
+      if (won === undefined) {
+        won = false;
+        for (let i = 0; i < 40 && !won; i++) {
+          let state = i + 1;
+          const rng: Rng = (n) => (state = (state * 48271) % 2147483647) % n;
+          won = play(b, casual(i % 2 ? CASUAL.eager : CASUAL.middle), rng, p).won;
+        }
+        won ||= search(p);
+        memo.set(key, won);
+      }
+      return won;
+    },
+  };
+  return result;
 }
 
-export interface Search { order: number[] | null; states: number; done: boolean }
-/** Looks through every order of taps for a win with at most `pairs` fires passed on and `parked` talismans waiting at once. */
-export function solve(b: Board, { pairs = Infinity, parked = 3, limit = 2_000_000 } = {}): Search {
-  const seen = new Map<string, number>();
-  let done = true;
-  const go = (p: Pos, order: number[]): number[] | null => {
-    if (p.status === 1) return order;
-    if (p.status === -1 || p.held.length > parked) return null;
-    const key = b.key(p);
-    const known = seen.get(key);
-    if (known !== undefined && known <= p.pairs) return null;
-    if (seen.size >= limit) {
-      done = false;
-      return null;
-    }
-    seen.set(key, p.pairs);
-    const next = b.moves(p).map((l) => [l, b.tap(p, l)] as const).filter(([, q]) => q.pairs <= pairs);
-    next.sort((x, y) => b.short(x[1]) - b.short(y[1]) || x[1].held.length - y[1].held.length);
-    for (const [l, q] of next) {
-      const found = go(q, [...order, l]);
-      if (found || !done) return found;
-    }
-    return null;
-  };
-  const order = go(b.start, []);
-  return { order, states: seen.size, done: done || order !== null };
-}
-/** The fewest pairs any winning line needs; null when that could not be settled. */
-export function fewestPairs(b: Board, limit?: number): number | null {
-  for (let n = 0; n < 20; n++) {
-    const s = solve(b, { pairs: n, ...(limit ? { limit } : {}) });
-    if (s.order) return n;
-    if (!s.done) return null;
-  }
-  return null;
-}
 /** Whether every order of taps wins, and the fewest fires on the way. */
 export function anyOrder(b: Board, limit = 400_000): { losable: boolean; minFires: number } {
   const memo = new Map<string, number>();

@@ -14,6 +14,8 @@ export class Strip {
   readonly el = h('div.strip', { 'aria-live': 'polite' });
   private short: readonly number[] = [];
   private quiet = 0;
+  /** How long the chain on screen is so far; stays up until the recap. */
+  private links = 0;
   /** Whether anything has to burn on this level at all. */
   asks = false;
 
@@ -23,15 +25,18 @@ export class Strip {
     if (now) this.rest();
   }
   private rest(): void {
+    this.links = 0;
     clearTimeout(this.quiet);
     const some = this.short.some((n) => n > 0);
     this.show('need', some ? [h('span', null, S.short), ...this.short.flatMap((n, k) => (n ? [h('span.lack', null, luck(k as Kind), h('b', null, n))] : []))] : this.asks ? [h('span', null, S.enough)] : []);
   }
   private show(name: string, children: Node[]): HTMLElement {
     const line = h(`div.line.${name}`, null, ...children);
-    this.el.replaceChildren(line);
+    const count = this.links > 1 ? h('b.links', { 'data-n': this.links }, S.chain(this.links)) : null;
+    this.el.classList.toggle('counting', count !== null);
+    this.el.replaceChildren(...(count ? [count, line] : [line]));
     const wide = line.scrollWidth;
-    const room = this.el.clientWidth - 12;
+    const room = this.el.clientWidth - 12 - (count ? count.offsetWidth + 8 : 0);
     if (wide > room && room > 0) line.style.transform = `scale(${(room / wide).toFixed(3)})`;
     return line;
   }
@@ -39,34 +44,35 @@ export class Strip {
   /** The moment a talisman catches fire, everything at once: who with whom, the shape it makes, its name. */
   wake(fire: Fire, chain: number, fresh: boolean): void {
     clearTimeout(this.quiet);
-    const count = chain > 1 ? [h('small', null, S.chain(chain))] : [];
+    this.links = chain;
     if (fire.shapes.length < 2) {
-      this.show('wake', [luck(fire.kind), h('span.pic', { svg: pictogram(fire.shapes) }), ...count]);
+      this.show('wake', [luck(fire.kind), h('span.pic', { svg: pictogram(fire.shapes) })]);
+      this.beat();
       return;
     }
     const pic = (kinds: Kind[]) => h('span.pic', { svg: pictogram(kinds) });
-    const line = this.show('wake.pair', [pic([fire.lighter!]), h('em', null, '+'), pic([fire.kind]), h('em', null, '='), pic(fire.shapes), h('b', null, pairName(fire.shapes)), ...(fresh ? [h('small.fresh', null, S.fresh)] : count)]);
+    const line = this.show('wake.pair', [pic([fire.lighter!]), h('em', null, '+'), pic([fire.kind]), h('em', null, '='), pic(fire.shapes), h('b', null, pairName(fire.shapes)), ...(fresh ? [h('small.fresh', null, S.fresh)] : [])]);
+    this.beat();
     line.firstElementChild!.parentElement!.animate([{ opacity: 0.4 }, { opacity: 1 }], { duration: 90 });
   }
 
-  /** Who lit whom, in order, and how many tags burned. */
+  private beat(): void {
+    this.el.querySelector('.links')?.animate([{ transform: 'scale(1.35)' }, { transform: 'none' }], { duration: 220, easing: 'ease-out' });
+  }
+
+  /** The chain in order, how many tags burned, and below it the names of the pairs in it. */
   recap(fires: readonly Fire[], burnt: number): void {
-    const parts: Node[] = [];
-    let last: number | null = null;
-    for (const f of fires) {
-      if (f.by === null || f.by !== last) {
-        if (parts.length) parts.push(h('em.gap', null, '·'));
-        if (f.by !== null) parts.push(luck(f.lighter!));
-      }
-      if (f.by !== null) parts.push(h('em', null, '→'));
-      parts.push(luck(f.kind));
-      if (f.shapes.length > 1) parts.push(h('b', null, pairName(f.shapes)));
-      last = f.who;
-    }
-    parts.push(h('span.count', null, h('i', { svg: FLAME }), S.count(burnt)));
-    this.show('recap', parts);
+    this.links = 0;
+    const row: Node[] = fires.length > 1 ? [h('strong', null, S.chain(fires.length))] : [];
+    fires.forEach((f, i) => {
+      if (i) row.push(h('em', null, '›'));
+      row.push(luck(f.kind));
+    });
+    row.push(h('span.count', null, h('i', { svg: FLAME }), S.count(burnt)));
+    const names = [...new Set(fires.filter((f) => f.shapes.length > 1).map((f) => pairName(f.shapes)))];
+    this.show('recap', [h('div', null, ...row), ...(names.length ? [h('div.names', null, names.join(' · '))] : [])]);
     clearTimeout(this.quiet);
-    this.quiet = window.setTimeout(() => this.rest(), 2600);
+    this.quiet = window.setTimeout(() => this.rest(), fires.length > 3 ? 4200 : 2600);
   }
   /** The next tap puts the recap away. */
   clear(): void {

@@ -22,7 +22,7 @@ export interface LevelDef {
 
 /** A talisman stuck on the gate. */
 export interface Stuck extends Unit {
-  /** The number of the tap that played it, from 0. */
+  /** The how-manieth talisman to leave the lanes, from 0. */
   id: number;
   left: number;
 }
@@ -39,6 +39,8 @@ export interface GameState {
   slots: (Stuck | null)[];
   /** Every lane tapped so far: together with `def`, the number of slots and `gift` it decides the whole state. */
   taps: number[];
+  /** Talismans that have left the lanes for the gate, tapped or drawn in by fire. */
+  played: number;
   rewound: boolean;
   /** The magpie has brought one talisman more. */
   gift: boolean;
@@ -50,6 +52,8 @@ export type Action = { type: 'tap'; lane: number } | { type: 'rewind' };
 /** `who` is always the id of the talisman concerned; `chain` counts the ignitions of the tap (0 = no fire). */
 export type GameEvent =
   | { type: 'stick'; who: number; lane: number; slot: number; kind: Kind; share: number }
+  /** Fire uncovered `cell`, and the head of a lane with that colour comes to the gate by itself. It burns at once; `by` uncovered the tag. */
+  | { type: 'join'; who: number; lane: number; slot: number; kind: Kind; share: number; cell: number; by: number }
   | { type: 'hit'; who: number; cell: number; left: number; chain: number }
   | { type: 'burn'; who: number; cell: number; from: number; chain: number }
   /** Share left, nothing in reach. */

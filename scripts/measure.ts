@@ -10,13 +10,37 @@ export const average = (plays: Play[]): Row => {
 type Pick = Parameters<typeof play>[1];
 export const many = (b: Board, pick: Pick, n: number): Play[] => Array.from({ length: n }, (_, i) => play(b, pick, seeded(i + 1)));
 
-/** Plays until the first pair has fired, then just keeps sending. Null for a play that ended before that. */
+export interface Chains {
+  /** The longest chain of a play: mean, spread (standard deviation), and how it is spread out: tenth, half, ninetieth of a hundred plays. */
+  longest: number;
+  spread: number;
+  from: number;
+  middle: number;
+  to: number;
+  /** Taps with a chain of three or more, per play. */
+  threes: number;
+  /** The largest share of the house a single tap clears (median over plays). */
+  most: number;
+}
+export function chains(b: Board, plays: Play[]): Chains {
+  const long = plays.map((p) => p.end.longest).sort((x, y) => x - y);
+  const most = plays.map((p) => p.end.most / b.start.left).sort((x, y) => x - y);
+  const n = plays.length;
+  const longest = long.reduce((x, y) => x + y, 0) / n;
+  return {
+    longest, spread: Math.sqrt(long.reduce((x, y) => x + (y - longest) ** 2, 0) / n),
+    from: long[Math.floor(n * 0.1)]!, middle: long[n >> 1]!, to: long[Math.floor(n * 0.9)]!,
+    threes: plays.reduce((x, p) => x + p.end.threes, 0) / n, most: most[n >> 1]!,
+  };
+}
+
+/** Plays until the first chain of three, then just keeps sending. Null for a play that ended before that. */
 export function afterFirst(b: Board, start: Pick, n: number): { plays: Play[]; tried: number } {
   const plays: Play[] = [];
   for (let i = 0; i < n; i++) {
     const rng = seeded(i + 1);
-    const first = play(b, start, rng, b.start, (p) => p.pairs > 0);
-    if (first.end.pairs && first.end.status !== -1) plays.push(play(b, sender, rng, first.end));
+    const first = play(b, start, rng, b.start, (p) => p.threes > 0);
+    if (first.end.threes && first.end.status !== -1) plays.push(play(b, sender, rng, first.end));
   }
   return { plays, tried: n };
 }
@@ -28,14 +52,15 @@ export interface Slack {
   least: number;
   /** For lost plays: how many taps before the last one it was already lost (median). */
   early: number;
-  settled: boolean;
+  /** How many positions counted as lost without proof. */
+  unsure: number;
 }
-export function slack(b: Board, pick: Pick, n: number, limit?: number): Slack {
-  const can = winnable(b, limit);
+export function slack(b: Board, pick: Pick, n: number): Slack {
+  const judge = winnable(b);
+  const { can } = judge;
   const shares: number[] = [];
   const lows: number[] = [];
   const early: number[] = [];
-  let settled = true;
   for (const p of many(b, pick, n)) {
     let at = b.start;
     let low = 1;
@@ -43,33 +68,36 @@ export function slack(b: Board, pick: Pick, n: number, limit?: number): Slack {
     p.order.forEach((lane, i) => {
       if (doomed < 0) {
         const next = b.moves(at).map((l) => can(b.tap(at, l)));
-        if (next.includes(null)) settled = false;
         const share = next.filter((x) => x).length / next.length;
         shares.push(share);
         low = Math.min(low, share);
       }
       at = b.tap(at, lane);
-      if (doomed < 0 && can(at) === false) doomed = i;
+      if (doomed < 0 && !can(at)) doomed = i;
     });
     lows.push(low);
     if (!p.won) early.push(p.order.length - 1 - doomed);
   }
   const mean = (x: number[]) => x.reduce((a, c) => a + c, 0) / (x.length || 1);
   early.sort((a, c) => a - c);
-  return { mean: mean(shares), tightest: mean(lows), least: Math.min(...lows), early: early[early.length >> 1] ?? 0, settled };
+  return { mean: mean(shares), tightest: mean(lows), least: Math.min(...lows), early: early[early.length >> 1] ?? 0, unsure: judge.cut };
 }
 
 export function measure(def: LevelDef, n: number) {
   const b = board(def);
   const middle = casual(CASUAL.middle);
+  const plays = many(b, middle, n);
+  const eager = many(b, casual(CASUAL.eager), n);
   return {
+    chains: chains(b, plays),
+    eagerChains: chains(b, eager),
     random: average(many(b, random, n)),
     sender: average(many(b, sender, n)),
     shy: average(many(b, casual(CASUAL.shy), n)),
-    middle: average(many(b, middle, n)),
-    eager: average(many(b, casual(CASUAL.eager), n)),
-    owner: average(many(b, owner(2), Math.min(n, 100))),
+    middle: average(plays),
+    eager: average(eager),
+    owner: average(many(b, owner(2), Math.min(n, 40))),
     after: afterFirst(b, middle, n),
-    slack: slack(b, middle, Math.min(n, 300)),
+    slack: slack(b, middle, Math.min(n, 60)),
   };
 }

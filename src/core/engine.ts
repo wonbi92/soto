@@ -4,10 +4,10 @@ import { BEAM, type Action, type GameEvent, type GameState, type Kind, type Leve
 export const SLOTS = 4;
 export const REWIND = 3;
 /** At most this much share on the talisman the magpie brings. */
-export const GIFT = 6;
+export const GIFT = 8;
 
-/** Talismans that never had to be played. Meaningful once the level is won. */
-export const saved = (s: GameState): number => s.def.lanes.join(' ').split(' ').filter(Boolean).length + Number(s.gift) - s.taps.length;
+/** Talismans that never had to be used. Meaningful once the level is won. */
+export const saved = (s: GameState): number => s.def.lanes.join(' ').split(' ').filter(Boolean).length + Number(s.gift) - s.played;
 
 const parseLane = (lane: string): Unit[] =>
   lane.split(' ').filter(Boolean).map((u) => {
@@ -39,6 +39,7 @@ export function createGame(def: LevelDef, options: { slots?: number; rewound?: b
     lanes: def.lanes.map(parseLane),
     slots: Array.from({ length: options.slots ?? SLOTS }, () => null),
     taps: [],
+    played: 0,
     rewound: options.rewound ?? false,
     gift: false,
     status: 'playing',
@@ -132,36 +133,46 @@ function tap(before: GameState, lane: number): StepResult {
     lanes: before.lanes.map((l, i) => (i === lane ? l.slice(1) : l)),
     slots: before.slots.map((x) => x && { ...x }),
     taps: [...before.taps, lane],
+    played: before.played + 1,
   };
   const events: GameEvent[] = [];
+  /** Where everyone who burns in this tap has been stuck. */
+  const seat = new Map(before.slots.flatMap((t, i) => (t ? [[t.id, i] as const] : [])));
   const slot = s.slots.indexOf(null);
-  const played: Stuck = { ...unit, id: before.taps.length, left: unit.share };
+  const played: Stuck = { ...unit, id: before.played, left: unit.share };
   s.slots[slot] = played;
+  seat.set(played.id, slot);
   events.push({ type: 'stick', who: played.id, lane, slot, kind: unit.kind, share: unit.share });
 
   const lit = new Map<number, Kind>();
   /** Which talisman's removal uncovered a cell in this tap, in the order it happened. */
   const opened = new Map<number, number>();
+  /** The same for what fire uncovered: these glow for as long as the chain lasts, and call the head of a lane. */
+  const glowing = new Map<number, number>();
   const room = roomsOf(s.def);
   const isTag = (c: number): boolean => s.tags[c] !== null && s.tags[c] !== BEAM;
-  const remove = (cell: number, who: number): void => {
+  const remove = (cell: number, who: number, hot: boolean): void => {
     s.tags[cell] = null;
-    for (const n of neighbours(cell, s.cols, s.tags.length)) if (isTag(n) && !opened.has(n) && !isExposed(before, n)) opened.set(n, who);
+    for (const n of neighbours(cell, s.cols, s.tags.length))
+      if (isTag(n) && !opened.has(n) && !isExposed(before, n)) {
+        opened.set(n, who);
+        if (hot) glowing.set(n, who);
+      }
   };
 
   /** Takes tags off until the share is spent or nothing is in reach. On fire, whatever touches a removed tag burns, at no cost. */
-  const run = (t: Stuck, chain: number, shapes: Kind[]): void => {
-    let last: number | null = null;
+  const run = (t: Stuck, chain: number, shapes: Kind[], from: number | null = null): void => {
+    let last = from;
     while (t.left > 0) {
       const cell = nextTag(s, t.kind, last);
       if (cell === null) return;
-      remove(cell, t.id);
+      remove(cell, t.id, chain > 0);
       t.left--;
       events.push({ type: 'hit', who: t.id, cell, left: t.left, chain });
       if (chain)
         for (const n of burnCells(cell, shapes, s.cols, s.tags.length))
           if (isTag(n) && room[n] === room[cell]) {
-            remove(n, t.id);
+            remove(n, t.id, true);
             events.push({ type: 'burn', who: t.id, cell: n, from: cell, chain });
           }
       last = cell;
@@ -180,18 +191,53 @@ function tap(before: GameState, lane: number): StepResult {
   sweep();
   if (s.slots[slot] === played) events.push({ type: 'wait', who: played.id });
 
-  // One talisman runs at a time, the longest-waiting first, until nobody can move.
+  /**
+   * The leftmost lane whose head has the colour of a glowing tag. It needs a slot, and one more must stay free after it:
+   * a chain never fills the gate.
+   */
+  const called = (): { lane: number; cell: number } | null => {
+    if (s.slots.filter((t) => t === null).length < 2) return null;
+    for (const [lane, [head]] of s.lanes.entries()) {
+      const cell = head && [...glowing.keys()].find((c) => s.tags[c] === head.kind);
+      if (cell !== undefined) return { lane, cell };
+    }
+    return null;
+  };
+  const join = (lane: number, cell: number): Stuck => {
+    const [head, ...rest] = s.lanes[lane]!;
+    const by = glowing.get(cell)!;
+    // Along the gate from the one that called it, so that fire is seen to move.
+    const after = seat.get(by)!;
+    const slot = s.slots.map((_, i) => (after + 1 + i) % s.slots.length).find((i) => s.slots[i] === null)!;
+    const t: Stuck = { ...head!, id: s.played++, left: head!.share };
+    s.lanes[lane] = rest;
+    s.slots[slot] = t;
+    seat.set(t.id, slot);
+    events.push({ type: 'join', who: t.id, lane, slot, kind: t.kind, share: t.share, cell, by });
+    return t;
+  };
+
+  // One talisman burns at a time: the longest-waiting one that can move, else a lane head called by a glowing tag, until there is neither.
   for (let chain = 1; ; chain++) {
-    const t = waiting().find((w) => reaches(s, w.kind));
-    if (!t) break;
-    // What uncovered its colour first decides who lit it. Only a talisman that was itself on fire passes its own shape on.
-    const cell = [...opened.keys()].find((c) => s.tags[c] === t.kind);
+    let t = waiting().find((w) => reaches(s, w.kind));
+    let cell: number | undefined;
+    let start: number | null = null;
+    if (t) {
+      const { kind } = t;
+      // What uncovered its colour first decides who lit it. Only a talisman that was itself on fire passes its own shape on.
+      cell = [...opened.keys()].find((c) => s.tags[c] === kind);
+    } else {
+      const call = called();
+      if (!call) break;
+      t = join(call.lane, call.cell);
+      cell = start = call.cell;
+    }
     const by = cell === undefined ? null : opened.get(cell)!;
     const from = by === null ? undefined : lit.get(by);
     const shapes: Kind[] = from === undefined || from === t.kind ? [t.kind] : [t.kind, from];
     events.push({ type: 'ignite', who: t.id, chain, shapes, by: from === undefined ? null : by });
     lit.set(t.id, t.kind);
-    run(t, chain, shapes);
+    run(t, chain, shapes, start);
     sweep();
     if (s.slots.includes(t)) events.push({ type: 'wait', who: t.id });
   }

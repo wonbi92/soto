@@ -14,6 +14,12 @@ const T = {
   wake: [560, 460, 380], pair: [950, 700, 520],
   /** The shape lies on the board before it burns, then the next one waits. */
   stamp: [300, 220, 160], after: [250, 190, 140],
+  /** A glowing tag calls a talisman: the spark on its way, then the jump. */
+  spark: 260, jump: 200,
+  /** From the second tag of a talisman on its shape is known, and a long run rattles along. */
+  again: 0.6, run: 0.35,
+  /** From the fourth link on every link is this much quicker than the last, down to `least`. */
+  tempo: 0.8, least: 0.36,
   /** Hurried along, by this much. */
   hurry: 10,
   leave: 110, end: 320,
@@ -30,6 +36,14 @@ interface Paper {
   /** Whose fire it burns with. */
   shapes: Kind[];
   pace: number;
+  tempo: number;
+}
+
+/** The lanes, as far as the stage has a say in them. */
+export interface Fuel {
+  at(lane: number): DOMRect;
+  take(lane: number): DOMRect;
+  release(lane: number, paper: HTMLElement, still: boolean): void;
 }
 
 export function talisman(kind: Kind, share: number, extra = ''): HTMLElement {
@@ -77,7 +91,7 @@ export class Stage {
   /** By colour, tags less share, as far as the screen has got. */
   private short: number[] = [];
 
-  constructor(private readonly root: HTMLElement, private readonly fx: Fx, private readonly sound: Sound, private readonly release: (lane: number, paper: HTMLElement) => void, private readonly goal: (left: number) => void) {
+  constructor(private readonly root: HTMLElement, private readonly fx: Fx, private readonly sound: Sound, private readonly fuel: Fuel, private readonly goal: (left: number) => void) {
     const frame = (): void => {
       this.advance(performance.now());
       requestAnimationFrame(frame);
@@ -192,13 +206,13 @@ export class Stage {
     return { x: this.origin.x + ((cell % cols) + 0.5) * this.size, y: this.origin.y + (Math.floor(cell / cols) + 0.5) * this.size };
   }
 
-  private paper(id: number, kind: Kind, left: number, slot: number): Paper {
+  private paper(id: number, kind: Kind, left: number, slot: number, now = true): Paper {
     const el = talisman(kind, left, '.stuck');
     this.slotOf.set(id, slot);
     el.style.setProperty('--slot', String(slot));
     el.dataset.slot = String(slot);
-    this.papers.append(el);
-    const p: Paper = { el, slot, busy: 0, ticks: 0, smoking: false, shapes: [], pace: 0 };
+    if (now) this.papers.append(el);
+    const p: Paper = { el, slot, busy: 0, ticks: 0, smoking: false, shapes: [], pace: 0, tempo: 1 };
     this.live.set(id, p);
     return p;
   }
@@ -229,11 +243,10 @@ export class Stage {
   }
 
   /**
-   * Plays what one tap did. `from` is where the talisman lay in its lane; `sight` says how often a fire has been seen before.
+   * Plays what one tap did. `from` is where the talisman lay in its lane; `still` that the lanes wait to be told what leaves them; `sight` says how often a fire has been seen before.
    */
-  play(after: GameState, events: GameEvent[], from: DOMRect, sight: (shapes: Kind[]) => number, done: (outcome: 'won' | 'lost') => void): void {
+  play(after: GameState, events: GameEvent[], from: DOMRect, still: boolean, sight: (shapes: Kind[]) => number, done: (outcome: 'won' | 'lost') => void): void {
     const now = this.clock;
-    const root = this.root.getBoundingClientRect();
     const kinds = [...after.def.rows.join('')].map(Number);
     this.state = after;
     this.pressure(after);
@@ -246,6 +259,10 @@ export class Stage {
     /** The next beat of the chain. */
     let beat = 0;
     let burnt = 0;
+    let links = 0;
+    /** Called by fire: it burns as soon as it lands. */
+    let called = false;
+    const tempo = (link: number) => Math.max(T.least, T.tempo ** Math.max(0, link - 3));
     const fires: Fire[] = [];
     /** Lighters stay on the gate until they have passed their fire on. */
     const passes = new Map<number, number>();
@@ -258,15 +275,30 @@ export class Stage {
         // Whoever is still finishing here on screen floats up and leaves the slot to the new one.
         this.papers.querySelectorAll(`[data-slot="${e.slot}"]`).forEach((old) => old.classList.add('over'));
         const p = this.paper(e.who, e.kind, e.share, e.slot);
-        const to = this.slotAt[e.slot]!;
-        const dx = from.left - root.left + from.width / 2 - to.x;
-        const dy = from.top - root.top + from.height / 2 - to.y;
-        p.el.animate([{ transform: `translate(${dx}px,${dy}px) scale(1.1)` }, { transform: 'scale(1.16)', offset: 0.85 }, { transform: 'none' }], { duration: T.fly + 50, easing: 'cubic-bezier(.3,.7,.4,1)' });
+        this.land(p, from, T.fly + 50);
         p.busy = Math.max(start, now + T.fly);
         this.at(now + T.fly, () => {
           this.sound.thud();
           buzz(8);
         });
+      } else if (e.type === 'join') {
+        const p = this.paper(e.who, e.kind, e.share, e.slot, false);
+        const k = tempo(links + 1);
+        const at = Math.max(beat, end) + 40;
+        this.at(at, () => {
+          this.sound.call(links, (T.spark * k) / 1000);
+          this.call(e.cell, e.lane, T.spark * k);
+        });
+        const off = at + T.spark * k;
+        beat = off + T.jump * k;
+        this.at(off, () => {
+          this.papers.querySelectorAll(`[data-slot="${e.slot}"]`).forEach((old) => old.classList.add('over'));
+          this.papers.append(p.el);
+          this.land(p, this.fuel.take(e.lane), T.jump * k + 40);
+        });
+        this.at(beat, () => this.sound.thud());
+        called = true;
+        end = Math.max(end, beat);
       } else if (e.type === 'hit' && !e.chain) {
         const p = this.live.get(e.who)!;
         const first = p.ticks === 0 ? T.bean : 0;
@@ -283,15 +315,16 @@ export class Stage {
         end = Math.max(end, when);
       } else if (e.type === 'hit') {
         const p = this.live.get(e.who)!;
-        const lie = T.stamp[p.pace]!;
         const n = p.ticks++;
+        const quick = p.tempo * (n > 4 ? T.run : n > 1 ? T.again : 1);
+        const lie = T.stamp[p.pace]! * quick;
         const at = beat;
         const when = at + lie;
         this.gone[e.cell] = when;
         const { shapes } = p;
         this.at(at - Math.min(T.bean, lie), () => this.throwBean(p, e.cell, true));
         this.at(at, () => {
-          this.sound.stamp(n);
+          this.sound.stamp(n, e.chain);
           this.stamp(e.cell, shapes, lie + 90);
         });
         this.at(when, () => {
@@ -300,12 +333,11 @@ export class Stage {
           this.drop(e.cell, true);
         });
         p.busy = when;
-        // A long run settles into a rhythm.
-        beat = when + T.after[p.pace]! * (n > 3 ? 0.7 : 1);
+        beat = when + T.after[p.pace]! * quick;
         end = Math.max(end, when);
       } else if (e.type === 'burn') {
         const far = Math.max(Math.abs((e.cell % after.cols) - (e.from % after.cols)), Math.abs(Math.floor(e.cell / after.cols) - Math.floor(e.from / after.cols)));
-        const when = this.gone[e.from]! + far * 30;
+        const when = this.gone[e.from]! + far * 30 * this.live.get(e.who)!.tempo;
         this.gone[e.cell] = when;
         burnt++;
         const kind = kinds[e.cell]!;
@@ -337,9 +369,12 @@ export class Stage {
         p.pace = Math.min(2, seen);
         p.shapes = e.shapes;
         p.ticks = 1;
+        links = e.chain;
+        p.tempo = tempo(links);
         // Everything else comes to rest first.
-        const at = Math.max(beat, end, this.end) + T.hold;
-        const length = (pair ? T.pair : T.wake)[p.pace]!;
+        const at = Math.max(beat, end, this.end) + (called ? 0 : T.hold * p.tempo);
+        called = false;
+        const length = (pair ? T.pair : T.wake)[p.pace]! * p.tempo;
         const lands = at + (pair ? length * 0.42 : 0);
         const fire: Fire = { who: e.who, by: e.by, kind, shapes: e.shapes, lighter: e.by === null ? null : kindOf.get(e.by)! };
         fires.push(fire);
@@ -373,11 +408,13 @@ export class Stage {
         }
       } else if (e.type === 'discard') {
         // Its colour is gone in the engine; on screen it goes when the last such tag does.
-        const when = this.gone.reduce((a, t, c) => (t !== Infinity && kinds[c] === e.kind ? Math.max(a, t) : a), now) + 160 + 90 * spare;
+        const last = this.gone.reduce((a, t, c) => (t !== Infinity && kinds[c] === e.kind ? Math.max(a, t) : a), now);
+        // Never before one that lay in front of it.
+        const when = Math.max(last, still ? Math.max(beat, end) : 0) + 160 + 90 * spare;
         const n = spare++;
         this.at(when, () => {
           this.sound.spare(n);
-          this.release(e.lane, talisman(e.kind, e.share));
+          this.fuel.release(e.lane, talisman(e.kind, e.share), still);
         });
         end = Math.max(end, when);
       } else if (e.type === 'win' || e.type === 'lose') {
@@ -390,6 +427,7 @@ export class Stage {
       this.chainEnd = end + 40;
       this.at(this.chainEnd, () => {
         this.root.classList.remove('hush', 'ablaze');
+        this.tags.querySelectorAll('.glow').forEach((t) => t.classList.remove('glow'));
         this.strip.recap(fires, burnt);
       });
     }
@@ -435,6 +473,34 @@ export class Stage {
     this.sound.pass(ms / 1000);
   }
 
+  /** From where it lay to its slot. */
+  private land(p: Paper, from: DOMRect, ms: number): void {
+    const root = this.root.getBoundingClientRect();
+    const to = this.slotAt[p.slot]!;
+    const dx = from.left - root.left + from.width / 2 - to.x;
+    const dy = from.top - root.top + from.height / 2 - to.y;
+    p.el.animate([{ transform: `translate(${dx}px,${dy}px) scale(1.1)` }, { transform: 'scale(1.16)', offset: 0.85 }, { transform: 'none' }], { duration: ms / this.fx.rate, easing: 'cubic-bezier(.3,.7,.4,1)' });
+  }
+
+  /** A spark goes from a glowing tag down to the head of a lane. */
+  private call(cell: number, lane: number, ms: number): void {
+    if (this.fx.rate > 1) return;
+    const root = this.root.getBoundingClientRect();
+    const to = this.fuel.at(lane);
+    const a = this.centre(cell);
+    const b = { x: to.left - root.left + to.width / 2, y: to.top - root.top + to.height / 2 };
+    this.fx.ring(a.x, a.y, this.size * 1.3, 260);
+    this.cells[cell]?.animate([{ scale: 1 }, { scale: 1.4 }, { scale: 1 }], { duration: 240 });
+    for (let k = 0; k < 14; k++) {
+      const q = k / 13;
+      this.at(this.clock + ms * q, () => {
+        const y = a.y + (b.y - a.y) * q * q;
+        this.fx.flame(a.x + (b.x - a.x) * q, y, 15, 2);
+        this.fx.sparks(a.x + (b.x - a.x) * q, y, 1, 40);
+      });
+    }
+  }
+
   private openAt(cell: number): number {
     const near = neighbours(cell, this.state.cols, this.gone.length);
     return near.length < 4 ? 0 : Math.min(...near.map((n) => this.gone[n]!));
@@ -447,24 +513,28 @@ export class Stage {
   }
 
   /** Takes the tag off the page and lights up the ones it covered. */
-  private lift(cell: number): HTMLElement | null {
+  private lift(cell: number, hot: boolean): HTMLElement | null {
     const el = this.cells[cell];
     if (!el) return null;
     this.cells[cell] = null;
     this.standing--;
     this.glow();
-    for (const n of neighbours(cell, this.state.cols, this.cells.length)) this.cells[n]?.classList.remove('deep');
+    for (const n of neighbours(cell, this.state.cols, this.cells.length)) {
+      const near = this.cells[n];
+      if (hot && near?.classList.contains('deep')) near.classList.add('glow');
+      near?.classList.remove('deep');
+    }
     return el;
   }
 
   private drop(cell: number, hot: boolean): void {
-    const el = this.lift(cell);
+    const el = this.lift(cell, hot);
     if (!el) return;
     const { x, y } = this.centre(cell);
     const kind = Number(el.dataset.kind);
     this.fx.crumbs(x, y, COLOURS[kind]!, 3);
     if (hot) this.fx.flame(x, y, this.size * 0.7, 2);
-    el.classList.remove('deep');
+    el.classList.remove('deep', 'glow');
     el.classList.add('off');
     const dx = ((cell * 53) % 61) - 30;
     const spin = dx * 6;
@@ -479,12 +549,12 @@ export class Stage {
   }
 
   private scorch(cell: number): void {
-    const el = this.lift(cell);
+    const el = this.lift(cell, true);
     if (!el) return;
     const { x, y } = this.centre(cell);
     this.fx.flame(x, y, this.size * 0.8, 3);
     this.fx.sparks(x, y, 2, 100);
-    el.classList.remove('deep');
+    el.classList.remove('deep', 'glow');
     el.classList.add('off', 'burning');
     el.animate(
       [

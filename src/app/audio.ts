@@ -115,7 +115,7 @@ export class Sound {
 
   /** The `n`-th tag of one talisman's run: a paper tick that climbs. */
   tick(n: number, chain: number): void {
-    const f = pitch(Math.min(n, 11) + chain * 2, 392);
+    const f = pitch(Math.min(n, 5) + Math.min(chain, 9), 392);
     this.sweep(3800, 2200, 0.045, 0.3, 0, 1.2);
     this.tone({ f, dur: 0.1, gain: 0.13 });
     this.tone({ f: f * 2, type: 'sine', dur: 0.06, gain: 0.04 });
@@ -136,12 +136,14 @@ export class Sound {
   }
   /** Fire: a whoosh, a boom, crackling, and a chord that climbs with the chain. */
   ignite(chain: number): void {
+    // Louder up to a point, and one step higher with every link.
     const c = Math.min(chain, 6);
+    const up = Math.min(chain - 1, 11);
     this.sweep(260, 1900 + c * 350, 0.42 + c * 0.05, 0.42 + c * 0.05);
     this.tone({ f: 120, to: 38, type: 'sine', dur: 0.34 + c * 0.05, gain: 0.5 + c * 0.05 });
     for (let i = 0; i < 5 + c * 2; i++) this.sweep(1300 + Math.random() * 2600, 700, 0.045, 0.22, 0.12 + Math.random() * 0.5, 3);
-    for (const [i, s] of [0, 2, 3].entries()) this.tone({ f: pitch(s + (c - 1) * 2, 262), dur: 0.5 + c * 0.07, gain: 0.1 + c * 0.012, at: 0.05 + i * 0.025 });
-    if (c > 1) this.tone({ f: pitch(5 + (c - 1) * 2, 262), type: 'sine', dur: 0.7, gain: 0.12, at: 0.13 });
+    for (const [i, s] of [0, 2, 3].entries()) this.tone({ f: pitch(s + up, 262), dur: 0.5 + c * 0.07, gain: 0.1 + c * 0.012, at: 0.05 + i * 0.025 });
+    if (c > 1) this.tone({ f: pitch(5 + up, 262), type: 'sine', dur: 0.7, gain: 0.12, at: 0.13 });
   }
   /** Two fires become one: two bells a fifth apart that slide together, over the ignition. */
   merge(): void {
@@ -150,8 +152,13 @@ export class Sound {
     [784, 1175, 1568].forEach((f, i) => this.tone({ f, dur: 0.6 - i * 0.1, gain: 0.13, at: 0.2 }));
   }
   /** A shape is laid on the board. */
-  stamp(n: number): void {
-    this.tone({ f: pitch(Math.min(n, 9), 196), type: 'sine', dur: 0.09, gain: 0.16 });
+  stamp(n: number, chain: number): void {
+    this.tone({ f: pitch(Math.min(n, 5) + Math.min(chain, 10), 196), type: 'sine', dur: 0.09, gain: 0.16 });
+  }
+  /** A glowing tag calls a talisman from its lane. */
+  call(chain: number, seconds: number): void {
+    const f = pitch(Math.min(chain, 11), 392);
+    this.tone({ f, to: f * 1.5, type: 'sine', dur: seconds, gain: 0.13 });
   }
   /** Fire goes from one talisman to the next. */
   pass(seconds: number): void {

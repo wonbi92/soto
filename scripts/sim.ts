@@ -1,9 +1,9 @@
 /** `npm run sim [plays]`: what every level asks for, how the ways of playing fare on it, and which pairs of lucks fire. */
 import { LEVELS, PAIR_NAMES } from '../src/content';
 import { createGame, roomsOf, seeded, shortage, step, toBurn } from '../src/core';
-import { anyOrder, board, casual, CASUAL, fewestPairs, play } from './bot';
+import { anyOrder, board, casual, CASUAL, play } from './bot';
 import type { Board } from './fast';
-import { average, measure } from './measure';
+import { average, chains, many, measure } from './measure';
 
 const plays = Number(process.argv[2] ?? 1000);
 const pct = (x: number) => `${(100 * x).toFixed(x > 0 && x < 0.01 ? 1 : 0)}%`;
@@ -40,16 +40,30 @@ function useful(b: Board): number {
 }
 
 console.log(`\nWins (${plays} plays)`);
-head(['level', 'casual shy', 'casual middle', 'casual eager', 'random', 'just sending', 'after first pair, sending', 'works out 3 ahead', 'taps that keep it winnable', 'tightest tap of a play', 'tightest ever', 'lost this many taps early', 'fewest pairs']);
+head(['level', 'casual shy', 'casual middle', 'casual eager', 'random', 'just sending', 'after first chain of 3, sending', 'works out 3 ahead', 'taps that keep it winnable', 'tightest tap of a play', 'tightest ever', 'lost this many taps early', 'positions called lost without proof']);
 const rows = LEVELS.map((l) => ({ l, m: measure(l, plays), b: board(l) }));
-for (const { l, m, b } of rows) {
+for (const { l, m } of rows) {
   const { slack: k } = m;
-  line([l.id, pct(m.shy.win), pct(m.middle.win), pct(m.eager.win), pct(m.random.win), pct(m.sender.win), `${pct(average(m.after.plays).win)} of ${m.after.plays.length}/${m.after.tried}`, pct(m.owner.win), pct(k.mean) + (k.settled ? '' : '?'), pct(k.tightest), pct(k.least), k.early, fewestPairs(b) ?? '?']);
+  line([l.id, pct(m.shy.win), pct(m.middle.win), pct(m.eager.win), pct(m.random.win), pct(m.sender.win), `${pct(average(m.after.plays).win)} of ${m.after.plays.length}/${m.after.tried}`, pct(m.owner.win), pct(k.mean), pct(k.tightest), pct(k.least), k.early, k.unsure]);
 }
 for (const l of LEVELS.slice(0, 3)) {
   const x = anyOrder(board(l));
   console.log(`level ${l.id}: ${x.losable ? 'CAN BE LOST' : 'any order wins'}, at least ${x.minFires} fires`);
 }
+
+console.log('\nChains, per play of the middle casual bot; and how the longest one of the eager bot varies');
+head(['level', 'longest', 'chains of 3+', 'pairs', 'one tap clears at most (median)', 'taps', 'eager: longest', 'spread', '10% / half / 90% of plays']);
+for (const { l, m } of rows) line([l.id, m.chains.longest.toFixed(1), m.chains.threes.toFixed(1), m.middle.pairs.toFixed(1), pct(m.chains.most), m.middle.taps.toFixed(1), m.eagerChains.longest.toFixed(1), m.eagerChains.spread.toFixed(1), `${m.eagerChains.from} / ${m.eagerChains.middle} / ${m.eagerChains.to}`]);
+
+console.log('\nThe same on these levels under the variants of the rule (400 plays)');
+head(['level', ...(['last', 'any'] as const).flatMap((j) => [`${j}: wins`, 'longest', 'eager spread', 'one tap clears'])]);
+for (const { l } of rows.slice(2))
+  line([l.id, ...(['last', 'any'] as const).flatMap((j) => {
+    const v = board(l, j);
+    const p = many(v, casual(CASUAL.middle), 400);
+    const c = chains(v, p);
+    return [pct(average(p).win), c.longest.toFixed(1), chains(v, many(v, casual(CASUAL.eager), 400)).spread.toFixed(1), pct(c.most)];
+  })]);
 
 console.log('\nPer play of the middle casual bot');
 head(['level', 'taps', 'fires', 'pairs', 'burned', 'to burn / burned', 'losses with full slots', 'heads with something to do']);

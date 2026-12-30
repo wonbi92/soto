@@ -18,7 +18,7 @@ const root = document.getElementById('app')!;
 const sound = new Sound();
 const fx = new Fx();
 const lanes = new Lanes(tap);
-const stage = new Stage(root, fx, sound, (lane, paper) => lanes.release(lane, paper), showGoal);
+const stage = new Stage(root, fx, sound, { at: (l) => lanes.at(l), take: (l) => lanes.take(l), release: (l, paper, still) => lanes.release(l, paper, still) }, showGoal);
 const panel = h('div.panel', { hidden: true });
 const sheet = h('div.sheet', { hidden: true });
 const hud = h('header.hud');
@@ -71,9 +71,9 @@ function open(level: number, resume = false): void {
   if (state.status === 'lost') lost(false);
 }
 
-function show(enter: boolean, moved: number | null = null): void {
+function show(enter: boolean): void {
   drawHud();
-  lanes.show(state, moved, state.def.id === 1 && !state.taps.length && !save.cleared.includes(1) ? 0 : null);
+  lanes.show(state, state.def.id === 1 && !state.taps.length && !save.cleared.includes(1) ? 0 : null);
   stage.show(state, Math.min(lights(), state.def.id <= lights() ? state.def.id - 1 : 12), enter);
 }
 
@@ -85,6 +85,8 @@ function announce(title: string, note: string | null): void {
 
 function tap(lane: number, from: DOMRect): void {
   sound.unlock();
+  // The one tapped is about to be called by the fire anyway: no need to wait for it.
+  if (lanes.pending(lane) || state.status !== 'playing') return stage.hurry();
   const result = step(state, { type: 'tap', lane });
   if (result.error) return;
   state = result.state;
@@ -106,12 +108,13 @@ function tap(lane: number, from: DOMRect): void {
     save.losses[save.level] = (save.losses[save.level] ?? 0) + 1;
     save.why[save.level] = lossOf(state);
   }
-  lanes.show(state, lane, null);
+  const chain = lanes.pending() || result.events.some((e) => e.type === 'join');
+  lanes.tap(state, lane, chain);
   if (lit && !save.told.skip) {
     save.told.skip = true;
     hintSkip();
   }
-  play(result.events, from);
+  play(result.events, from, chain);
   store();
 }
 
@@ -134,8 +137,8 @@ function sight(shapes: Kind[]): number {
   return n;
 }
 
-function play(events: GameEvent[], from: DOMRect): void {
-  stage.play(state, events, from, sight, (outcome) => {
+function play(events: GameEvent[], from: DOMRect, chain: boolean): void {
+  stage.play(state, events, from, chain, sight, (outcome) => {
     if (outcome === 'lost') lost(true);
     else {
       stage.win();

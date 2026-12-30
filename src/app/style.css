@@ -75,6 +75,7 @@ i, em { font-style: normal; }
   background: linear-gradient(315deg, rgb(0 0 0 / .32) 15%, transparent 16%), linear-gradient(rgb(255 255 255 / .3), transparent 45%), var(--k);
   box-shadow: 0 1.500px 2px rgb(0 0 0 / .5); transition: filter .18s;
 }
+.tag.glow { box-shadow: 0 0 0 2px #ffd36b, 0 0 12px 3px rgb(255 150 50 / .8); z-index: 2; }
 .tag.deep { filter: brightness(.58) saturate(.9); }
 .tag.off { z-index: 3; pointer-events: none; }
 .tag.burning { background: radial-gradient(#fff3bf, #ff9a3c 55%, #a52a12); box-shadow: 0 0 10px #ff8a2c; }
@@ -104,9 +105,15 @@ i, em { font-style: normal; }
 .line.wake b { font-size: 27px; line-height: 1; font-weight: 900; color: #fff3c4; -webkit-text-stroke: 5px #a3230f; paint-order: stroke fill; }
 .line small { font-size: 12px; font-weight: 800; color: #ffd98a; }
 .line .fresh { padding: 1px 7px; border-radius: 99px; background: #ffcf6a; color: #5a1410; }
-.line.recap { padding: 3px 10px; border-radius: 99px; background: #2f1c33; box-shadow: 0 0 0 1.500px #a8622a; }
-.line.recap b { font-size: 14px; color: #fff3c4; }
-.line.recap .gap { color: var(--muted); }
+.line.recap { padding: 2px 12px; border-radius: 14px; background: #2f1c33; box-shadow: 0 0 0 1.500px #a8622a; }
+.counting { grid-template-columns: auto 1fr; column-gap: 8px; }
+.links { padding: 2px 9px; border-radius: 8px; background: #b3261a; color: #fff3c4; font-size: 17px; line-height: 24px; font-weight: 900; white-space: nowrap; }
+.line.recap { flex-direction: column; gap: 1px; }
+.line.recap > div { display: flex; align-items: center; gap: 4px; }
+.line.recap strong { color: #ffd98a; font-size: 14px; margin-right: 3px; }
+.line.recap .names { font-size: 12px; line-height: 13px; font-weight: 800; color: #fff3c4; }
+
+
 .count { display: flex; align-items: center; gap: 2px; margin-left: 4px; font-size: 16px; font-weight: 800; color: #ffc27a; }
 .count i { width: 15px; height: 15px; fill: currentColor; }
 
@@ -149,6 +156,7 @@ button.head:active { background: #3d376e; }
 .next { width: 60px; height: 18px; display: flex; align-items: center; border-radius: 3px; overflow: hidden; background: #e8d08c; color: #5d1410; }
 .next i { width: 26px; height: 100%; padding: 2px 6px; background: var(--k); fill: #fffaf0; }
 .next b { flex: 1; text-align: center; font-size: 14px; line-height: 18px; }
+.more { text-align: center; height: 18px; line-height: 18px; font-size: 13px; font-weight: 800; color: var(--muted); }
 .next.spent { opacity: .4; }
 .moved .head .talisman, .moved .next { animation: up .15s ease-out; }
 @keyframes up { from { transform: translateY(18px); opacity: .5; } }
@@ -234,9 +242,18 @@ button.head:active { background: #3d376e; }
   .line .pic { width: 40px; height: 40px; }
   .line.wake b { font-size: 31px; }
   .next { height: 24px; width: 66px; gap: 0; }
+  .more { height: 24px; line-height: 24px; font-size: 15px; }
   .next b { font-size: 16px; line-height: 24px; }
   .next i { padding: 4px 6px; }
   .queue { gap: 3px; padding-top: 8px; }
+}
+@media (max-height: 700px) {
+  /* Long lanes and a tall house have to share a short screen. */
+  .lanes { --row: 17px; height: calc(84px + max(4, var(--q)) * var(--row)); }
+  .next, .more { height: 15px; line-height: 15px; }
+  .next b { font-size: 13px; line-height: 15px; }
+  .next i { padding: 1px 6px; }
+  .queue { padding-top: 5px; }
 }
 @media (prefers-reduced-motion: reduce) {
   .flash { display: none; }

@@ -23,10 +23,10 @@ export interface Save {
   card: boolean;
 }
 
-const KEY = 'aekmagi-fire-4';
-/** The first three levels have always been the same ones; from the fourth on they are new. The notebook began with the third version. */
-const OLD = ['aekmagi-fire-3', 'aekmagi-fire-2', 'aekmagi-fire-1'];
-const SAME = 3;
+const KEY = 'aekmagi-fire-5';
+/** The first two levels have always been the same ones; from the third on they are new. The notebook began with the third version. */
+const OLD = ['aekmagi-fire-4', 'aekmagi-fire-3', 'aekmagi-fire-2', 'aekmagi-fire-1'];
+const SAME = 2;
 export const fresh = (): Save => ({ level: 1, taps: [], slots: 4, gift: false, cleared: [], losses: {}, why: {}, rewound: {}, best: {}, seen: {}, told: {}, sound: true, card: false });
 
 export function loadSave(): Save {
@@ -36,8 +36,8 @@ export function loadSave(): Save {
     for (const key of OLD) {
       const old = localStorage.getItem(key);
       if (!old) continue;
-      const { level = 1, cleared = [], seen = {}, sound = true } = JSON.parse(old) as Partial<Save>;
-      return { ...fresh(), level: Math.min(level, SAME + 1), cleared: cleared.filter((n) => n <= SAME), seen, sound };
+      const { level = 1, cleared = [], seen = {}, told = {}, sound = true } = JSON.parse(old) as Partial<Save>;
+      return { ...fresh(), level: Math.min(level, SAME + 1), cleared: cleared.filter((n) => n <= SAME), seen, told, sound };
     }
   } catch {
     // Not allowed here, or not ours.
