@@ -148,6 +148,25 @@ export class Sound {
   fizz(): void {
     this.sweep(4200, 700, 0.45, 0.35, 0, 0.7);
   }
+  /** A small hit jumps off the shell. */
+  ting(): void {
+    this.tone({ f: 1760, to: 1480, type: 'square', dur: 0.05, gain: 0.03 });
+    this.tone({ f: 2640, dur: 0.16, gain: 0.05 });
+  }
+  /** A layer of shell comes off. */
+  crack(): void {
+    this.noise(0.09, 0.45, 5200);
+    this.noise(0.16, 0.3, 2400, 0.07);
+    this.tone({ f: 420, to: 90, type: 'square', dur: 0.14, gain: 0.1 });
+  }
+  /** Goes past in the fog. */
+  whiff(): void {
+    this.sweep(1400, 400, 0.18, 0.16, 0, 1);
+  }
+  /** Time gained. */
+  gain(): void {
+    this.tone({ f: 660, to: 990, type: 'sine', dur: 0.14, gain: 0.09 });
+  }
   /** Bounced off, or of no use against this 액. */
   dull(): void {
     this.tone({ f: 190, to: 150, type: 'square', dur: 0.06, gain: 0.05 });

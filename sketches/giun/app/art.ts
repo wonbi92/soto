@@ -72,7 +72,8 @@ export const lookOf = (t: Pick<Thing, 'el'>, ice = false): Look => (ice ? 'ice' 
 export function picture(t: Pick<Thing, 'tool' | 'lv' | 'el' | 'elv'>, now?: Pick<Active, 'times' | 'out' | 'ice'>): string {
   const look = lookOf(t, now?.ice);
   const out = now?.out ?? false;
-  const swell = (t.elv === 2 ? 1.14 : 1) * (now && now.times > 1 ? Math.min(1.35, 1.08 + now.times * 0.05) : 1) * (out ? 0.55 : 1);
+  // Not much bigger: the number plates stand right beside the picture.
+  const swell = (t.elv === 2 ? 1.06 : 0.94) * (now && now.times > 1 ? 1.1 : 1) * (out ? 0.55 : look === 'ice' ? 0.82 : 1);
   const aura = (body: string): string => `<g class="aura ${look}${out ? ' out' : ''}" style="transform:scale(${swell.toFixed(2)})">${body}</g>`;
   const smoke = out ? '<path d="M40 34c-9-9 8-13 0-24M58 32c-8-8 9-13 1-23" fill="none" stroke="#d9d5e6" stroke-width="5" stroke-linecap="round" opacity=".9"/>' : '';
   if (!t.tool) return svg(aura(ALONE[look as El]) + smoke, '0 0 100 100');
@@ -97,8 +98,18 @@ export const SIGNS = {
   fan: svg(`<path ${line} d="M5 12l7-7 7 7M5 20l7-7 7 7"/>`),
   bell: svg(`<path ${line} d="M4 5l7 7-7 7M13 5l7 7-7 7"/>`),
   kite: svg('<path fill="currentColor" d="M12 2l9 3.200v6.300c0 5.300-4 9-9 10.500-5-1.500-9-5.200-9-10.500V5.200z"/>'),
-  moon: svg('<path fill="currentColor" d="M15 2a10 10 0 1 0 7 15A9 9 0 0 1 15 2z"/>'),
+  sun: svg(`<path fill="currentColor" d="M5 17a7 7 0 0 1 14 0z"/><path ${line} d="M2 20h20M12 6V3M4.500 9.500L2.500 7.500M19.500 9.500l2-2"/>`),
+  home: svg('<path fill="currentColor" d="M12 3L1 11.500 3 14l1-.8V21h16v-7.800l1 .8 2-2.500z"/>'),
+  shell: svg('<path fill="currentColor" d="M3 5l8-3v9l-9 2zM13 2l8 3 1 8-9-2zM3 15l8-2v9l-5-2zM13 13l8 2-3 5-5 2z"/>'),
 } as const;
+/** What a tool is for. Every tool has one of three jobs, with one colour and one sign wherever it appears. */
+export type Job = 'hurt' | 'time' | 'help';
+export const JOB: Record<Tool, Job> = { arrow: 'hurt', salt: 'hurt', fan: 'time', kite: 'time', bell: 'help' };
+export const JOBS: Record<Job, string> = {
+  hurt: svg('<path fill="currentColor" d="M12 0l2.600 6.500L20.500 3.500 17.500 9.400 24 12l-6.500 2.600 3 5.900-5.900-3L12 24l-2.600-6.500-5.900 3 3-5.900L0 12l6.500-2.600-3-5.900 5.900 3z"/>'),
+  time: svg('<path fill="currentColor" d="M4 1h16v3.500h-1.500C18.500 9 15 10.500 13.800 12c1.200 1.500 4.700 3 4.700 7.500H20V23H4v-3.500h1.500C5.500 15 9 13.500 10.200 12 9 10.500 5.500 9 5.500 4.500H4z"/>'),
+  help: SIGNS.bell,
+};
 export const REACT: Record<Reaction, { word: string; look: Exclude<Look, 'plain'> }> = {
   blaze: { word: '활활', look: 'fire' },
   spark: { word: '찌릿', look: 'bolt' },
@@ -116,10 +127,10 @@ export function smudge(foe: Foe): string {
   const plates = ['M22 26C36 6 60 0 78 2L74 34 44 46z', 'M84 2C108 2 130 12 140 30L112 46 86 34z', 'M142 38C150 62 138 88 116 100L96 76 112 52z', 'M16 36C6 62 20 90 44 102L64 76 44 54z'];
   const shell = Array.from({ length: foe.shell ?? 0 }, (_, i) => `<path class="layer shell" data-n="${i}" d="${plates[i]}" fill="#8b7355" stroke="#f0dcb8" stroke-width="3.500" stroke-linejoin="round"/>`).join('');
   return svg(
-    `<defs><radialGradient id="soot" cx=".48" cy=".42"><stop offset="0" stop-color="${mid}"/><stop offset=".5" stop-color="${edge}"/><stop offset="1" stop-color="#140f28"/></radialGradient></defs>
+    `<defs><radialGradient id="soot-${edge.slice(1)}" cx=".48" cy=".42"><stop offset="0" stop-color="${mid}"/><stop offset=".5" stop-color="${edge}"/><stop offset="1" stop-color="#140f28"/></radialGradient></defs>
     ${foe.burning ? `<g class="wisps">${flame(28, 78, 1, -22)}${flame(130, 78, 1, 22)}${flame(56, 56, 1.1, -8)}${flame(102, 54, 1.1, 8)}</g>` : ''}${foe.icy ? `<g>${crystal(26, 56, 1.1, -62)}${crystal(134, 56, 1.1, 62)}${crystal(48, 32, 1, -28)}${crystal(112, 32, 1, 28)}${crystal(80, 22, 0.6, 0)}</g>` : ''}
     <g class="wisps" fill="#1a1432" opacity=".85"><circle cx="30" cy="84" r="16"/><circle cx="128" cy="84" r="18"/><circle cx="20" cy="58" r="10"/><circle cx="143" cy="54" r="11"/></g>
-    <path d="M80 8c14-4 22 10 34 12 18 2 26 18 22 32 10 14 2 34-16 38-8 14-28 20-42 12-16 8-36 2-42-14-16-6-20-26-10-38-2-18 12-32 28-32 6-8 16-14 26-10z" fill="url(#soot)" stroke="${edge}" stroke-width="2"/>
+    <path d="M80 8c14-4 22 10 34 12 18 2 26 18 22 32 10 14 2 34-16 38-8 14-28 20-42 12-16 8-36 2-42-14-16-6-20-26-10-38-2-18 12-32 28-32 6-8 16-14 26-10z" fill="url(#soot-${edge.slice(1)})" stroke="${edge}" stroke-width="2"/>
     <path d="M58 62c0-18 26-26 38-12 9 11 0 27-14 25-10-2-12-14-3-18" fill="none" stroke="${curl}" stroke-width="6" stroke-linecap="round" opacity=".8"/>
     ${foe.icy ? `<path d="M50 100l5 14 6-13M78 104l5 15 6-15M106 96l5 14 5-15" fill="#cdf3ff" stroke="#3d8fc4" stroke-width="1.500"/>` : ''}${shell}${fog}`,
     '-4 -10 168 132',

@@ -76,6 +76,7 @@ export interface Act {
   fire?: { n: number; how: How };
   water?: { n: number; how: How; hurt: number };
   bolt?: { n: number; how: How };
+  /** Tenths of a second it really went back. */
   push?: number;
   /** A layer of fog or shell that went. */
   cleared?: true;
@@ -93,6 +94,8 @@ export interface Share {
   harm: number;
   /** Tenths of a second it kept the 액 away. */
   delay: number;
+  /** Tenths of a second really gained by it before the end: a slowing that never came into effect does not count. */
+  bought: number;
   wasted: number;
   missed: number;
 }

@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
-  active, advance, combine, explain, fight, find, join, links, nameOf, newRun, place, ROUNDS, shelve, split, takeOut, DOUSE, EXTRA, type El, type Run, type Thing, type Tool,
+  active, advance, combine, explain, fight, find, join, links, nameOf, newRun, place, ROUNDS, shelve, split, takeOut, tally, totals, DOUSE, EXTRA, type El, type Run, type Thing, type Tool,
 } from '../core';
-import { climb, dice, owned } from '../scripts/search';
+import { climb, dice, owned, randomBoard } from '../scripts/search';
 
 /** A board written out: slot → [tool, element, size of tool, size of element]. */
 function lay(round: number, put: Record<number, [Tool | null, (El | null)?, number?, number?]>): Run {
@@ -163,5 +163,89 @@ describe('the fight', () => {
     let run = newRun();
     for (let i = 0; i < ROUNDS.length; i++) run = advance(run);
     expect(run.done).toBe(true);
+  });
+});
+
+describe('the two totals', () => {
+  const of = (run: Run, id: number) => totals(run).each.find((p) => p.id === id)!;
+  it('are the sum of the things on the table, and bare tools of the time-buying kind hurt nobody', () => {
+    const t = totals(lay(3, { 0: ['arrow'], 2: ['salt'], 6: ['fan'], 8: ['kite'] }));
+    expect(t.each.map((p) => [p.hit, p.gain])).toEqual([[9, 0], [8, 0], [0, 3], [0, 8]]);
+    expect(t.harm).toBeCloseTo(5.6 + 6.7);
+    expect(t.time).toBeCloseTo(8.3 + 8);
+    expect(totals(lay(3, {}))).toEqual({ harm: 0, time: 0, each: [] });
+  });
+  it('fire in a fan makes it hurt as well', () => {
+    expect(of(lay(3, { 0: ['fan', 'fire'] }), 1)).toMatchObject({ hit: 5, gain: 3 });
+    expect(of(lay(3, { 0: ['kite', 'bolt'] }), 1)).toMatchObject({ hit: 8, gain: 8 });
+  });
+  it('count the nature of the 액', () => {
+    expect(of(lay(3, { 0: ['arrow', 'fire'] }), 1).hit).toBe(14);
+    expect(of(lay(5, { 0: ['arrow', 'fire'] }), 1).hit).toBe(19);
+    expect(of(lay(1, { 0: ['arrow', 'fire'] }), 1)).toMatchObject({ hit: 9, zero: 'burning' });
+    expect(of(lay(1, { 0: ['arrow', 'water'] }), 1)).toMatchObject({ hit: 9 + 2 * DOUSE, gain: 2 });
+    expect(of(lay(5, { 0: ['arrow', 'water'] }), 1)).toMatchObject({ hit: 9, gain: 0, zero: 'icy' });
+    expect(of(lay(4, { 0: ['salt'], 2: ['salt', 'bolt'] }), 1).bounces).toBe(true);
+    expect(of(lay(4, { 0: ['arrow', null, 2] }), 1).bounces).toBe(false);
+  });
+  it('grow with 활활 and with a bell, and drop with 피식', () => {
+    const alone = totals(lay(3, { 0: ['arrow', 'fire'], 8: [null, 'wind'] })).harm;
+    expect(totals(lay(3, { 0: ['arrow', 'fire'], 1: [null, 'wind'] })).harm).toBeGreaterThan(alone * 1.5);
+    expect(totals(lay(3, { 0: ['arrow', 'fire'], 1: ['bell'] })).harm).toBeGreaterThan(alone);
+    const out = lay(3, { 0: ['arrow', 'fire'], 1: [null, 'water'] });
+    expect(totals(out).harm).toBeLessThan(alone);
+    expect(of(out, 1)).toMatchObject({ hit: 9, zero: 'out' });
+  });
+  it('do not know about layers', () => {
+    const put = { 0: ['arrow'], 1: ['salt'] } as Parameters<typeof lay>[1];
+    expect(totals(lay(3, put)).harm).toBe(totals(lay(4, put)).harm);
+  });
+  it('agree with what one action does in a fight', () => {
+    // Against an 액 without layers, each tool alone, with each element: the plate is what the first blow does.
+    for (const round of [1, 5]) for (const tool of ['arrow', 'salt', 'fan', 'bell'] as Tool[]) for (const el of [null, 'fire', 'water', 'wind', 'bolt'] as (El | null)[]) {
+      const run = lay(round, { 4: [tool, el] });
+      const p = of(run, 1);
+      const { every } = on(run, 4);
+      const f = fight(run);
+      const acts = Math.floor(f.time / every);
+      const burning = el === 'fire' && round === 5 ? 1 : 0; // The last fire may still have been burning when the fight ended.
+      expect(f.shares[0]!.harm, `${tool} ${el} ${round}`).toBeLessThanOrEqual(Math.min(p.hit * acts, ROUNDS[round]!.foe.hp));
+      expect(f.shares[0]!.harm, `${tool} ${el} ${round}`).toBeGreaterThanOrEqual(Math.min(p.hit * (acts - burning), ROUNDS[round]!.foe.hp));
+    }
+  });
+});
+
+describe('what each tool did', () => {
+  it('a bare fan hurts nobody and buys time', () => {
+    const run = lay(3, { 0: ['fan'], 8: ['arrow'] });
+    const t = tally(run, fight(run));
+    expect(t.each[0]).toMatchObject({ harm: 0 });
+    expect(t.each[0]!.bought).toBeGreaterThan(5);
+    expect(t.each[1]!.harm).toBeGreaterThan(0);
+  });
+  it('the shares add up to the health lost and to the seconds gained', () => {
+    const d = dice(11);
+    let arrived = 0;
+    for (let i = 0; i < 300; i++) {
+      const run = randomBoard(i % 10, d);
+      const { foe } = ROUNDS[run.round]!;
+      const f = fight(run, false);
+      const t = tally(run, f);
+      expect(t.each.reduce((s, x) => s + x.harm, 0)).toBe(foe.hp - f.hp);
+      if (f.won || f.dawn) continue;
+      arrived++;
+      // It arrived as many tenths late as were bought (half tenths round up, and it knocks a tick after touching down).
+      expect(Math.abs(f.time - 1 - foe.far - t.time)).toBeLessThanOrEqual(0.5);
+    }
+    expect(arrived).toBeGreaterThan(50);
+  });
+  it('a bell is credited with the extra actions of its neighbours', () => {
+    const run = lay(5, { 0: ['salt'], 1: ['bell'] });
+    expect(tally(run, fight(run)).each.find((x) => x.id === 2)).toMatchObject({ harm: 0, bought: 0, helped: 1 });
+  });
+  it('water in a kite slows nothing: the 액 has arrived already', () => {
+    const run = lay(4, { 0: ['kite', 'water'] });
+    expect(totals(run).each[0]).toMatchObject({ gain: 8, zero: 'roof' });
+    expect(fight(run).time).toBe(fight(lay(4, { 0: ['kite'] })).time);
   });
 });

@@ -1,14 +1,15 @@
 import './style.css';
 import {
-  active, advance, CHAPTER, combine, DOUSE, explain, fight, find, inSlot, join, links, nameOf, newRun, NIGHT, petOf, place, ROUNDS, SHELL, shelve, SIDE, SLOTS, split, takeOut,
-  type Act, type Active, type Beat, type El, type Join, type Reaction, type Result, type Run, type Thing, type Tool,
+  active, advance, CHAPTER, combine, explain, fight, find, inSlot, join, links, nameOf, newRun, NIGHT, petOf, place, power, ROUNDS, shelve, SIDE, SLOTS, split, takeOut, tally, totals,
+  type Act, type Active, type Beat, type El, type Join, type Reaction, type Result, type Run, type Thing, type Tool, type Took,
 } from '../core';
-import { bareTool, elIcon, flames, FRONT_HOUSE, gust, HAND, LANTERN, lookOf, picture, REACT, SIGNS, smudge, SOUND, strike, TINT, type Look } from './art';
+import { bareTool, elIcon, flames, FRONT_HOUSE, gust, HAND, JOB, JOBS, LANTERN, lookOf, picture, REACT, SIGNS, smudge, SOUND, strike, TINT, type Look } from './art';
 import { buzz, Sound } from './audio';
+import { demo, plateBox } from './demo';
 import { button, h } from './dom';
 import { HOUSE, KITE } from './house';
 import { loadSave, writeSave } from './store';
-import { LEARNT, sec, tells, TIPS, traits } from './strings';
+import { CAPTION, DOES_JOB, LEARNT, natures, num, parts, plates, sec, tells, TIPS, traits, type Nature, type Plate } from './strings';
 
 type Mode = 'lay' | 'fight' | 'won' | 'lost' | 'end';
 const save = loadSave();
@@ -16,7 +17,11 @@ let run: Run = save.run ?? newRun();
 let mode: Mode = run.done ? 'end' : 'lay';
 /** Things named by the last loss; they stay marked until the next fight. */
 let marked: number[] = [];
-let picked: number | null = null;
+let picked: number | 'foe' | null = null;
+/** While the strip over the table is tapped, each thing shows its part of the two totals. */
+let adding = false;
+/** After a fight: what each tool did, shown on the dishes instead of the plates. */
+let took: Map<number, Took> | null = null;
 let fresh: number[] = [];
 let speed = 1;
 const QUICK = 2.5;
@@ -34,15 +39,23 @@ const el = {
     el.mute.classList.toggle('off', sound.muted);
   }, { 'aria-label': '소리' }),
   sky: h('section.sky'),
-  moon: h('i.moon', { svg: SIGNS.moon }),
   facts: h('div.facts'),
   path: h('i.path'),
   foe: h('div.foe'),
   body: h('div.body'),
   hp: h('u'),
   hpText: h('em'),
-  far: h('span.far'),
+  far: h('span.far', null, h('b'), h('small')),
+  pips: h('span.pips'),
   lantern: h('i.lantern', { svg: LANTERN }),
+  sum: h('section.sum'),
+  harm: h('b'),
+  harmBy: h('i.delta'),
+  harmOf: h('span'),
+  time: h('b'),
+  timeBy: h('i.delta'),
+  timeOf: h('span'),
+  track: h('div.track'),
   grid: h('div.grid'),
   tip: h('p.tip'),
   shelf: h('section.shelf'),
@@ -52,23 +65,30 @@ const el = {
   card: h('div.card', { hidden: true }),
   panel: h('div.panel', { hidden: true }),
   fx: h('div.fx'),
+  scene: h('div.scene', { hidden: true }),
   toast: h('div.toast', { hidden: true }),
   hand: h('i.hand', { svg: HAND, hidden: true }),
 };
 el.mute.classList.toggle('off', sound.muted);
-el.foe.append(el.body, h('i.blazes', { svg: flames }), h('i.frost'), h('span.bar', null, el.hp, el.hpText), el.far);
-el.sky.append(el.moon, el.path, h('div.house', { svg: FRONT_HOUSE }), el.lantern, el.foe, el.facts);
+el.foe.append(el.body, h('i.blazes', { svg: flames }), h('i.frost'), h('span.bar', null, el.hp, el.hpText), el.far, el.pips);
+el.sky.append(el.path, h('div.house', { svg: FRONT_HOUSE }), el.lantern, el.foe, el.facts, el.tip);
+el.track.append(h('u.base', null, h('em')), h('u.gain'), h('i.sun', { svg: SIGNS.sun }), h('i.home', { svg: SIGNS.home }), h('i.now'));
+el.sum.append(
+  h('div.harm', null, h('small', null, h('i', { svg: JOBS.hurt }), el.harmOf), h('p', null, el.harm, el.harmBy)),
+  h('div.time', null, h('p', null, h('small', null, h('i', { svg: JOBS.time }), el.timeOf), el.time, el.timeBy), el.track),
+);
 el.low.append(el.shelf, h('footer', null, el.next, el.go));
 app.append(
   h('header', null, el.steps, h('span', null, button('again', '처음부터', restart), el.mute)),
   el.sky,
+  el.sum,
   h('section.table', null, el.grid),
-  el.tip,
   el.low,
   el.panel,
   el.card,
   el.fx,
   el.hand,
+  el.scene,
   el.toast,
 );
 
@@ -100,43 +120,60 @@ function restart(): void {
   el.panel.hidden = true;
   document.querySelector('.finale')?.remove();
   calmDown();
+  took = null;
   mode = 'lay';
   persist();
   render();
+  arrivals();
 }
 
 // ---------- drawing ----------
-let cell = 76;
+/** A place on the table: the picture to the left, its number plates beside it, and room on every edge for the marks between neighbours. */
+const EDGE = 9;
+let cw = 111;
+let cell = 72;
+let pic = 53;
 function measure(): void {
-  // Everything but the board and the sky needs about 285 px; the sky gets at least 130.
-  cell = Math.max(66, Math.min(104, Math.floor((app.clientHeight - 414) / SIDE), Math.floor((app.clientWidth - 40) / SIDE)));
-  app.style.setProperty('--c', `${cell}px`);
+  const pad = getComputedStyle(app);
+  const [tall, wide] = [app.clientHeight - parseFloat(pad.paddingTop) - parseFloat(pad.paddingBottom), app.clientWidth - parseFloat(pad.paddingLeft) - parseFloat(pad.paddingRight)];
+  // Everything but the board and the sky needs about 246 px; the sky gets 178.
+  cell = Math.max(66, Math.min(104, Math.floor((tall - 424) / SIDE)));
+  cw = Math.min(132, Math.floor((wide - 26) / SIDE));
+  pic = Math.min(cell - 16, cw - 58);
+  for (const [k, v] of [['cw', cw], ['ch', cell], ['pic', pic]] as const) app.style.setProperty(`--${k}`, `${v}px`);
 }
 const loose = (thing: Thing): Active => active({ ...run, things: [thing], at: { [thing.id]: 4 } })[0]!;
 
-/** The small plates: what the tool does, and what its element adds, each as one number. */
-function plates(a: Active): HTMLElement {
+/** What stands beside a tool: its numbers, or its part of the totals, or after a fight what it did. */
+function beside(a: Active): HTMLElement {
   const { foe } = ROUNDS[run.round]!;
-  const { tool, el: e } = a.thing;
-  const box = h('span.plates');
-  if (tool) {
-    const text = tool === 'arrow' ? String(a.n) : tool === 'salt' ? `${a.n}×4` : tool === 'bell' ? `${a.n}%` : `${sec(a.n)}초`;
-    const bounces = !!foe.shell && (tool === 'arrow' || tool === 'salt') && a.n < SHELL;
-    box.append(h(`b.tool${bounces ? '.weak' : ''}`, null, tool === 'arrow' || tool === 'salt' ? null : h('i', { svg: SIGNS[tool] }), text, a.bells.length || e === 'wind' ? h('i.quick', { svg: SIGNS.bell }) : null));
-  }
-  if (e && tool && e !== 'wind') {
-    const useless = (e === 'fire' && foe.burning) || (e === 'water' && foe.icy);
-    const text = e === 'water' ? (foe.burning ? String(a.extra * DOUSE) : `${sec(a.extra)}초`) : String(a.extra * (e === 'fire' && foe.icy ? 2 : 1));
-    box.append(h(`b.el.${lookOf(a.thing, a.ice)}${a.out ? '.out' : ''}${useless ? '.useless' : ''}${a.times > 1 ? '.up' : ''}`, null, text));
-  }
-  if (box.textContent!.length > 8) box.classList.add('long');
-  return box;
+  const p = power(a, foe);
+  const did = took?.get(a.thing.id);
+  const list = did ? outcome(did, a) : (adding && !p.help ? parts(p, foe) : plates(a, p)).map(plateBox);
+  if (!did && !adding && a.times > 1) list.find((n) => n.classList.contains(a.thing.el === 'water' ? 'time' : 'hurt'))?.classList.add('up');
+  return h(`span.plates${list.length > 2 ? '.three' : ''}`, null, ...list);
+}
+/** Small bars: harm done and time bought, a nought as well, because that answers a question too. */
+function outcome(did: Took, a: Active): HTMLElement[] {
+  const all = [...took!.values()];
+  const bar = (job: Plate['job'], word: string, text: string, n: number, most: number): HTMLElement => {
+    const box = plateBox({ job, word, text });
+    box.classList.add('did');
+    box.classList.toggle('none', n <= 0);
+    box.append(h('u', { style: `width:${most ? Math.max(n > 0 ? 6 : 0, (100 * n) / most) : 0}%` }));
+    return box;
+  };
+  const harm = bar('hurt', '피해', String(did.harm), did.harm, Math.max(...all.map((x) => x.harm)));
+  const time = bar('time', '번 시간', `${sec(did.bought)}초`, did.bought, Math.max(...all.map((x) => x.bought)));
+  const help = bar('help', '옆', `+${Math.round(did.helped)}번`, did.helped, Math.max(...all.map((x) => x.helped)));
+  const job = JOB[a.thing.tool!];
+  if (job === 'help') return [help, did.harm ? harm : null, did.bought ? time : null].filter((x) => x !== null);
+  return job === 'hurt' ? [harm, time] : [time, harm];
 }
 function draw(thing: Thing, now?: Active): HTMLElement {
-  const box = h(`div.item${thing.tool ? '' : '.bare'}`, { 'data-id': thing.id }, h('div.art', { svg: picture(thing, now) }));
-  // On the shelf the plate would only be noise for a bare element.
-  if (thing.tool) box.append(plates(now ?? loose(thing)));
-  else if (thing.elv === 2) box.append(h('span.plates', null, h(`b.el.${lookOf(thing)}`, null, '큰')));
+  const box = h(`div.item${thing.tool ? '' : '.bare'}`, { 'data-id': thing.id }, thing.tool ? h(`i.rim.${JOB[thing.tool]}`) : null, h('div.art', { svg: picture(thing, now) }));
+  if (thing.tool) box.append(beside(now ?? loose(thing)));
+  else if (thing.elv === 2) box.append(h('span.plates', null, h('b.plate.two', null, h('em', null, '큰'))));
   return box;
 }
 
@@ -150,30 +187,97 @@ function table(view: Run, ghostly: number | null = null): void {
     if (at === undefined) continue;
     const a = crew.get(thing.id)!;
     const box = draw(thing, a);
-    box.style.left = `${(at % SIDE) * cell}px`;
+    box.style.left = `${(at % SIDE) * cw}px`;
     box.style.top = `${Math.floor(at / SIDE) * cell}px`;
     if (marked.includes(thing.id)) box.append(h('b.mark', null, '!'));
     if (thing.id === ghostly) {
       box.classList.add('soon');
-      box.append(h('span.name', null, nameOf(thing, a.ice)));
+      name(nameOf(thing, a.ice));
     }
     el.grid.append(box);
   }
-  const seen = new Set<string>();
+  // Marks on the edges between neighbours: a reaction, or a bell that hurries the thing beside it.
+  const edges = new Map<string, { x: number; y: number; what?: Reaction; bell?: true }>();
   for (const l of links(view)) {
     const [x, y] = [view.at[l.a]!, view.at[l.b]!];
-    const key = `${x}-${y}-${l.what}`;
+    edges.set(`${x}-${y}`, { x, y, what: l.what });
+  }
+  for (const a of crew.values())
+    for (const id of a.bells) {
+      const [x, y] = [a.slot, view.at[id]!].sort((p, q) => p - q) as [number, number];
+      edges.set(`${x}-${y}`, { ...edges.get(`${x}-${y}`), x, y, bell: true });
+    }
+  const seen = new Set<string>();
+  for (const { x, y, what, bell } of edges.values()) {
+    const key = `${x}-${y}-${what}`;
     seen.add(key);
-    const { word, look } = REACT[l.what];
-    const badge = h(`b.link.${look}.${l.what}${linkWas.has(key) ? '' : '.new'}`, null, h('i', { svg: elIcon(look) }), word);
-    badge.style.left = `${(((x % SIDE) + (y % SIDE)) / 2 + 0.5) * cell}px`;
-    // One above the other: a little lower, clear of the numbers of the upper one.
-    badge.style.top = `${((Math.floor(x / SIDE) + Math.floor(y / SIDE)) / 2 + 0.5) * cell + (y - x === SIDE ? 13 : 0)}px`;
-    el.grid.append(badge);
-    if (!linkWas.has(key)) sing(l.what);
+    const side = y - x === 1;
+    const react = what && REACT[what];
+    const mark = h(`b.link.${side ? 'side' : 'flat'}.${react ? `${react.look}.${what}` : 'bells'}${linkWas.has(key) ? '' : '.new'}`, null,
+      bell ? h('i.hurry', { svg: SIGNS.bell }) : null, react ? h('i', { svg: elIcon(react.look) }) : null, react ? h('span', null, react.word) : null);
+    mark.style.left = `${side ? (y % SIDE) * cw : (x % SIDE) * cw + EDGE + pic / 2}px`;
+    mark.style.top = `${side ? (Math.floor(x / SIDE) + 0.5) * cell : Math.floor(y / SIDE) * cell}px`;
+    el.grid.append(mark);
+    if (what && !linkWas.has(key)) sing(what);
   }
   linkWas = seen;
+  strength(view);
 }
+/** What is being made, or a hint, over the roof. */
+function name(text: string): void {
+  el.tip.textContent = text;
+  el.tip.classList.add('name');
+}
+
+// ---------- the strip: how strong the table is ----------
+let was = { round: -1, harm: 0, time: 0 };
+let calling = 0;
+/** The two totals of a table, and by how much they differ from those of the table as it lies (or lay). */
+function strength(view: Run): void {
+  if (took || mode === 'fight') return;
+  const { foe } = ROUNDS[run.round]!;
+  const now = totals(view);
+  const told = (node: HTMLElement, by: number, text: string): void => {
+    node.textContent = Math.abs(by) < 0.05 ? '' : `${by > 0 ? '+' : '\u2212'}${text}`;
+    node.classList.toggle('down', by < 0);
+    if (node.textContent) node.animate([{ transform: 'scale(.4)' }, { transform: 'scale(1.35)', offset: 0.4 }, { transform: 'none' }], { duration: 320 });
+  };
+  figures(now.harm, now.time);
+  el.harmOf.textContent = `1초에 피해${foe.fog ? ' · 안개 걷힌 뒤' : foe.shell ? ' · 껍질 깬 뒤' : ''}`;
+  el.timeOf.textContent = '버는 시간';
+  const base = was.round === run.round ? was : { ...now };
+  told(el.harmBy, now.harm - base.harm, num(Math.abs(now.harm - base.harm)));
+  told(el.timeBy, now.time - base.time, `${sec(Math.abs(now.time - base.time))}`);
+  clearTimeout(calling);
+  if (drag) return;
+  was = { round: run.round, harm: now.harm, time: now.time };
+  calling = window.setTimeout(() => {
+    el.harmBy.textContent = '';
+    el.timeBy.textContent = '';
+  }, 1600);
+}
+function figures(harm: number, time: number): void {
+  el.harm.textContent = num(harm);
+  el.time.textContent = `+${sec(time)}초`;
+  track(0, ROUNDS[run.round]!.foe.far + time);
+}
+/** The one picture of time: from the sky to the house, lengthened by what is bought, at most up to the morning. `at` and `end` are tenths of a second since the start. */
+function track(at: number, end: number): void {
+  const { far } = ROUNDS[run.round]!.foe;
+  const part = (n: number): string => `${(100 * Math.max(0, Math.min(NIGHT, n))) / NIGHT}%`;
+  const set = (k: string, v: string): void => el.track.style.setProperty(k, v);
+  set('--far', part(far));
+  set('--end', part(end));
+  set('--at', part(at));
+  el.track.classList.toggle('full', end >= NIGHT);
+  el.track.querySelector('.base em')!.textContent = `${far / 10}초`;
+}
+el.sum.addEventListener('pointerup', () => {
+  if (mode !== 'lay' || drag) return;
+  adding = !adding;
+  sound.tap();
+  render();
+});
 function sing(what: Reaction): void {
   if (what === 'out') sound.fizz();
   else if (what === 'blaze') sound.fire(true);
@@ -200,9 +304,10 @@ function render(): void {
   table(run);
   const rest = run.things.filter((t) => run.at[t.id] === undefined);
   const cols = Math.max(6, Math.ceil(rest.length / 2));
+  el.shelf.classList.toggle('tight', rest.length > cols);
   el.shelf.style.setProperty('--cols', String(cols));
   el.shelf.style.setProperty('--rows', rest.length > cols ? '2' : '1');
-  el.shelf.style.setProperty('--s', `${Math.min((app.clientWidth - 20) / cols - 3, rest.length > cols ? 42 : 66)}px`);
+  el.shelf.style.setProperty('--s', `${Math.min((app.clientWidth - 20) / cols - 3, rest.length > cols ? 25 : 50)}px`);
   el.shelf.replaceChildren(...rest.map((t) => h(`div.slot${fresh.includes(t.id) ? '.fresh' : ''}`, { 'data-shelf': t.id }, draw(t))));
   if (!rest.length) el.shelf.append(h('p', null, '모두 상에 올렸어요'));
 
@@ -210,12 +315,19 @@ function render(): void {
   el.next.replaceChildren(...(later.length ? [h('small', null, '다음 판에 와요'), h('span', null, ...later.map(mini))] : [h('small', null, '마지막 액이에요')]));
   el.go.disabled = !run.things.some((t) => t.tool && run.at[t.id] !== undefined);
   const taught = learnt();
-  el.tip.textContent = mode !== 'lay' ? '' : ((taught ? LEARNT[run.round] : TIPS[run.round]) ?? '');
+  el.tip.classList.remove('name');
+  el.tip.textContent = mode !== 'lay' ? '' : adding ? '모두 더하면 이 숫자예요' : ((taught ? LEARNT[run.round] : TIPS[run.round]) ?? '');
+  el.sum.classList.toggle('adding', adding);
   el.go.classList.toggle('call', taught && run.round < 3);
-  point(taught || mode !== 'lay' ? null : lesson());
+  point(taught || mode !== 'lay' || scene ? null : lesson());
   card();
 }
-const mini = (k: Tool | El): HTMLElement => h('i.mini', { svg: picture(k in REAL ? { el: k as El, lv: 1, elv: 1 } : { tool: k as Tool, lv: 1, elv: 1 }) });
+/** Something still to come: its picture and, for a tool, the sign of its job. */
+const mini = (k: Tool | El): HTMLElement => {
+  if (k in REAL) return h('span.gift', null, h('i.mini', { svg: picture({ el: k as El, lv: 1, elv: 1 }) }));
+  const job = JOB[k as Tool];
+  return h('span.gift', null, h('i.mini', { svg: picture({ tool: k as Tool, lv: 1, elv: 1 }) }), h(`b.sign.${job}`, null, h('i', { svg: JOBS[job] }), h('span', null, DOES_JOB[job])));
+};
 const REAL: Record<El, true> = { fire: true, water: true, wind: true, bolt: true };
 
 function learnt(): boolean {
@@ -268,10 +380,17 @@ function settle(dist: number): void {
   const y = top + (1 - dist) * (end - top);
   el.foe.style.translate = `-50% ${y}px`;
   el.path.style.top = `${y + 60}px`;
-  const left = `${sec(Math.max(0, dist * foe.far))}초`;
-  el.far.replaceChildren(...(mode === 'fight' ? [h('b', null, left)] : ['집까지 ', h('b', null, left), run.round > 2 ? h('small', null, `밤은 ${NIGHT / 10}초`) : '']));
+  if (mode === 'fight') el.far.firstElementChild!.textContent = `${sec(Math.max(0, dist * foe.far - flying))}초`;
 }
+/** Tenths of a second pushed back but still on their way: to the 액 (the gust is in the air), and to the countdown. */
+let coming = 0;
+let flying = 0;
 
+/** The middle of a thing's picture. */
+const spot = (box: Element): { x: number; y: number } => {
+  const p = local(box);
+  return box.closest('.grid') ? { x: p.x - p.w / 2 + EDGE + pic / 2, y: p.y } : p;
+};
 const boxOf = (id: number): HTMLElement | null => app.querySelector(`.item[data-id='${id}']:not(.ghost)`);
 const local = (node: Element): { x: number; y: number; w: number; h: number } => {
   const a = app.getBoundingClientRect();
@@ -284,7 +403,7 @@ function point(pair: [Element, Element] | null): void {
   pointing?.cancel();
   el.hand.hidden = true;
   if (!pair) return;
-  const [p, q] = [local(pair[0]), local(pair[1])];
+  const [p, q] = [spot(pair[0]), spot(pair[1])];
   el.hand.hidden = false;
   const at = (s: { x: number; y: number }, scale = 1): string => `translate(${s.x - 8}px, ${s.y + 2}px) scale(${scale})`;
   pointing = el.hand.animate(
@@ -293,12 +412,21 @@ function point(pair: [Element, Element] | null): void {
   );
 }
 
-/** What the tapped thing does, and how to take it apart. */
+/** What the tapped thing does, shown first and told second, and how to take it apart. */
 function card(): void {
-  const thing = picked === null || mode !== 'lay' ? undefined : find(run, picked);
-  el.card.hidden = !thing;
+  const { foe } = ROUNDS[run.round]!;
   app.querySelectorAll('.item.picked').forEach((n) => n.classList.remove('picked'));
-  if (!thing) return;
+  const thing = typeof picked !== 'number' || mode !== 'lay' ? undefined : find(run, picked);
+  el.card.hidden = !thing && !(picked === 'foe' && mode === 'lay' && natures(foe).length);
+  if (el.card.hidden) return el.card.replaceChildren();
+  if (!thing) {
+    const kinds = natures(foe);
+    el.card.replaceChildren(
+      h('div.shows', null, ...kinds.map((k) => button('show', demo(k).node, () => scenes([k]), { 'aria-label': '크게 보기' }))),
+      h('div.words', null, h('div.head', null, h('b', null, foe.name)), ...traits(foe).map((t) => h('p.trait', null, h('i', { svg: elIcon(t.look) }), t.text))),
+    );
+    return;
+  }
   boxOf(thing.id)?.classList.add('picked');
   const now = active(run).find((a) => a.thing.id === thing.id) ?? loose(thing);
   const undo = (label: string, act: (r: Run, id: number) => Run | null) => button('apart', label, () => {
@@ -308,11 +436,65 @@ function card(): void {
     change();
   });
   const pet = petOf(thing);
+  const job = thing.tool && JOB[thing.tool];
+  const worn = { a: now, look: now.out ? 'plain' : lookOf(thing, now.ice), plates: plates(now, power(now, foe)) } as const;
   el.card.replaceChildren(
-    h('div.head', null, h('b', null, nameOf(thing, now.ice)), pet && !now.ice ? h('small', null, `${pet}이에요`) : null),
-    ...tells(now, ROUNDS[run.round]!.foe).map((t) => h('p', null, t)),
-    h('div.undo', null, thing.tool && thing.el ? undo('기운 빼기', takeOut) : null, (thing.tool ? thing.lv : thing.elv) === 2 ? undo('둘로 나누기', split) : null),
+    h('div.shows', null, thing.tool ? button('show', demo(thing.tool, worn).node, () => scenes([thing.tool!], worn), { 'aria-label': '크게 보기' }) : h('div.show.alone', { svg: picture(thing, now) })),
+    h('div.words', null,
+      h('div.head', null, h('b', null, nameOf(thing, now.ice)), pet && !now.ice ? h('small', null, `${pet}이에요`) : null),
+      job ? h(`b.sign.${job}`, null, h('i', { svg: JOBS[job] }), h('span', null, DOES_JOB[job])) : null,
+      ...tells(now, foe).map((t) => h('p', null, t)),
+      h('div.undo', null, thing.tool && thing.el ? undo('기운 빼기', takeOut) : null, (thing.tool ? thing.lv : thing.elv) === 2 ? undo('둘로 나누기', split) : null),
+    ),
   );
+}
+
+// ---------- the first time something arrives ----------
+type Kind = Tool | Nature;
+let scene: { rest: Kind[]; timers: number[] } | null = null;
+/** Shows a tool or a nature at work, one after the other; a tap goes on to the next. */
+function scenes(kinds: Kind[], worn?: Parameters<typeof demo>[1]): void {
+  scene?.timers.forEach(clearTimeout);
+  const kind = kinds[0];
+  if (!kind) {
+    scene = null;
+    el.scene.hidden = true;
+    el.scene.replaceChildren();
+    if (mode === 'lay') render();
+    return;
+  }
+  if (!save.seen.includes(kind)) {
+    save.seen = [...save.seen, kind];
+    persist();
+  }
+  if (kind in JOB && !worn) {
+    // The tool as it comes, against an 액 of no particular nature.
+    const a = loose({ id: 0, tool: kind as Tool, lv: 1, elv: 1 });
+    worn = { a, look: 'plain', plates: plates(a, power(a, { name: '', hp: 1, far: 50 })) };
+  }
+  const d = demo(kind, worn);
+  const job = kind in JOB ? JOB[kind as Tool] : null;
+  el.scene.hidden = false;
+  el.scene.replaceChildren(d.node, h(`p.caption${job ? `.${job}` : ''}`, null, job ? h('i', { svg: JOBS[job] }) : null, CAPTION[kind]), h('i.skip', { svg: SIGNS.bell }));
+  el.hand.hidden = true;
+  const at = (part: number, play: () => void): number => window.setTimeout(play, d.ms * part);
+  const noise: Record<Kind, [number, () => void][]> = {
+    arrow: [[0.28, () => sound.arrow()], [0.42, () => sound.hit(9)]],
+    salt: [[0.22, () => sound.salt()], [0.38, () => sound.hit(8)], [0.56, () => sound.salt()], [0.72, () => sound.hit(8)]],
+    fan: [[0.22, () => sound.fan()], [0.46, () => sound.gain()]],
+    bell: [[0.12, () => sound.bell(false)], [0.42, () => sound.hit(9)], [0.6, () => sound.hit(9)], [0.78, () => sound.hit(9)]],
+    kite: [[0.18, () => sound.fan()], [0.34, () => sound.shield()]],
+    icy: [[0.2, () => sound.dull()], [0.62, () => sound.fire(true)]],
+    burning: [[0.2, () => sound.dull()], [0.62, () => sound.water(false)]],
+    fog: [[0.1, () => sound.whiff()], [0.36, () => sound.fan()], [0.54, () => sound.fan()], [0.74, () => sound.hit(9)]],
+    shell: [[0.13, () => sound.ting()], [0.4, () => sound.crack()], [0.58, () => sound.crack()], [0.74, () => sound.hit(9)]],
+  };
+  scene = { rest: kinds.slice(1), timers: [...noise[kind].map(([p, play]) => at(p, play)), at(1, () => scenes(kinds.slice(1)))] };
+}
+/** The tools and natures of this round that have not been met before. */
+function arrivals(): void {
+  const { gifts, foe } = ROUNDS[run.round]!;
+  if (mode === 'lay') scenes([...gifts.filter((g): g is Tool => g in JOB), ...natures(foe)].filter((k) => !save.seen.includes(k)));
 }
 function change(): void {
   persist();
@@ -335,6 +517,7 @@ let drag: Drag | null = null;
 
 app.addEventListener('pointerdown', (e) => {
   sound.unlock();
+  if (scene) return scenes(scene.rest);
   if (mode === 'fight') {
     speed = speed === 1 ? QUICK : 1;
     sound.rate = speed;
@@ -343,7 +526,12 @@ app.addEventListener('pointerdown', (e) => {
   }
   if (mode !== 'lay' || drag || !e.isPrimary) return;
   const target = e.target as Element;
-  if (target.closest('.card, button')) return;
+  if (target.closest('.card, button, .sum')) return;
+  if (target.closest('.foe, .facts')) {
+    picked = picked === 'foe' ? null : 'foe';
+    sound.tap();
+    return card();
+  }
   const source = target.closest<HTMLElement>('.item') ?? target.closest('.slot')?.querySelector<HTMLElement>('.item') ?? null;
   const thing = source && find(run, Number(source.dataset.id));
   if (!thing) {
@@ -394,7 +582,7 @@ function aim(d: Drag, x: number, y: number, fy: number): Drop {
     }
   }
   const g = local(el.grid);
-  const cx = Math.floor((x - g.x + g.w / 2) / cell);
+  const cx = Math.floor((x - g.x + g.w / 2) / cw);
   const cy = Math.floor((y - g.y + g.h / 2) / cell);
   if (cx >= 0 && cy >= 0 && cx < SIDE && cy < SIDE) {
     const at = cy * SIDE + cx;
@@ -417,7 +605,7 @@ document.addEventListener('pointermove', (e) => {
   const fy = e.clientY - rect.top;
   // On a phone the thing floats above the finger, so that it can be seen.
   const y = fy - (drag.touch ? cell * 0.55 : 0);
-  drag.ghost.style.transform = `translate(${x - cell / 2}px, ${y - cell / 2}px)`;
+  drag.ghost.style.transform = `translate(${x - pic / 2}px, ${y - pic / 2}px)`;
   drag.drop = aim(drag, x, y, fy);
   const to = drag.drop;
   const key = JSON.stringify(to && [to.type, 'id' in to ? to.id : 'at' in to ? to.at : 0]);
@@ -427,13 +615,13 @@ document.addEventListener('pointermove', (e) => {
   const id = to?.type === 'join' ? to.id : drag.thing.id;
   const shown = next && next.at[id] !== undefined;
   // What lies under the finger is drawn as it would be; the neighbours answer at once.
+  el.tip.textContent = '';
   if (shown) table(next, id);
   else lifted(drag);
-  drag.ghost.querySelector('.name')?.remove();
   el.shelf.querySelectorAll('.join').forEach((n) => n.classList.remove('join'));
   if (to?.type === 'join' && !shown) {
     boxOf(to.id)?.classList.add('join');
-    drag.ghost.append(h('span.name', null, nameOf(to.made.thing)));
+    name(nameOf(to.made.thing));
   }
   drag.ghost.classList.toggle('set', !!shown);
   drag.ghost.classList.toggle('home', to?.type === 'shelf' || !to);
@@ -476,7 +664,7 @@ function drop(cancelled: boolean): void {
   if (to?.type === 'join') {
     const box = boxOf(to.id);
     box?.classList.add('born');
-    if (box) burst(local(box), 14, TINT[lookOf(to.made.thing)][0]);
+    if (box) burst(spot(box), 14, TINT[lookOf(to.made.thing)][0]);
   }
 }
 document.addEventListener('pointerup', (e) => e.isPrimary && drop(false));
@@ -501,6 +689,8 @@ function start(): void {
   picked = null;
   marked = [];
   fresh = [];
+  adding = false;
+  coming = flying = 0;
   mode = 'fight';
   speed = 1;
   sound.rate = 1;
@@ -508,12 +698,14 @@ function start(): void {
   el.go.textContent = '빨리 보기';
   sound.tap();
   const result = fight(run);
+  const { foe } = ROUNDS[run.round]!;
   crewNow = new Map(active(run).map((a) => [a.thing.id, a]));
-  const gauges = [...crewNow.values()].filter((a) => a.every).map((a) => {
-    const g = h('u.gauge');
-    boxOf(a.thing.id)!.append(g);
-    return { every: a.every, g };
-  });
+  // The coloured rim of a dish fills up until its tool acts.
+  const rims = [...crewNow.values()].filter((a) => a.every).map((a) => ({ every: a.every, rim: boxOf(a.thing.id)!.querySelector<HTMLElement>('.rim')! }));
+  pips(foe.fog ?? 0, foe.shell ?? 0);
+  el.timeOf.textContent = '번 시간';
+  el.harmBy.textContent = el.timeBy.textContent = '';
+  let ticked = 0;
   said.clear();
   let t = -7; // A breath while the sky opens.
   let next = 0;
@@ -525,16 +717,24 @@ function start(): void {
     t += dt * 0.01;
     last = now;
     while (next < result.beats.length && result.beats[next]!.t <= t) play(result.beats[next++]!);
+    while (ticked < t) if (result.steps[++ticked]?.state === 'held') holding();
     const step = result.steps[Math.min(result.steps.length - 1, Math.max(1, Math.floor(t)))];
     if (step) {
       const want = t < 1 ? 1 : step.dist;
       dist += (want - dist) * Math.min(1, dt / 90);
-      settle(dist);
+      settle(Math.max(0, dist - coming / foe.far));
+      // Counted from the step itself, not from the drawn 액, which glides a little behind.
+      const k = Math.max(0, Math.min(Math.floor(t), result.time));
+      const end = Math.max(foe.far, (k ? k + step.dist * foe.far : foe.far) - flying);
+      track(Math.max(0, Math.min(t, result.time)), end);
+      el.time.textContent = `+${sec(end - foe.far)}초`;
       const state = t < 1 ? '' : step.state;
-      if (el.foe.dataset.state !== state) el.foe.dataset.state = state;
+      if (el.foe.dataset.state !== state) {
+        el.foe.dataset.state = state;
+        el.far.lastElementChild!.textContent = { stop: '멈춤', slow: '느려짐', held: '', '': '' }[state];
+      }
     }
-    for (const { every, g } of gauges) g.style.transform = `scaleX(${Math.max(0, t % every) / every})`;
-    el.moon.style.left = `${4 + 88 * Math.max(0, Math.min(1, t / NIGHT))}%`;
+    for (const { every, rim } of rims) rim.style.setProperty('--p', String(Math.max(0, t % every) / every));
     if (next < result.beats.length) requestAnimationFrame(tick);
     else window.setTimeout(() => finish(result), 1000);
   };
@@ -563,14 +763,17 @@ function pop(text: string, look: string, dx = 0, dy = 0): void {
 }
 /** The big word of a reaction. Each is shouted at most once a second or so. */
 const said = new Map<string, number>();
-function shout(word: string, look: Look, by?: number): void {
+function shout(word: string, look: Look | 'crack', by?: number): void {
   const now = performance.now();
   if (now - (said.get(word) ?? -9999) < 1500 / speed) return;
   said.set(word, now);
   const p = local(el.body);
   const n = h(`b.shout.${look}`, null, word);
   el.fx.append(n);
-  const x = Math.max(70, Math.min(app.clientWidth - 70, p.x + (said.size % 2 ? -88 : 88)));
+  // Beside and above the 액: its countdown and its layers stay in sight.
+  const half = word.length > 4 ? 94 : 72;
+  const x = Math.max(half, Math.min(app.clientWidth - half, p.x + (said.size % 2 ? -88 : 88)));
+  p.y = Math.max(58, p.y - 54);
   n.animate([{ transform: `translate(${x}px,${p.y + 10}px) translate(-50%,-50%) scale(.3) rotate(-8deg)`, opacity: 0 }, { transform: `translate(${x}px,${p.y}px) translate(-50%,-50%) scale(1.25) rotate(-6deg)`, opacity: 1, offset: 0.2 }, { transform: `translate(${x}px,${p.y - 4}px) translate(-50%,-50%) scale(1.05) rotate(-6deg)`, opacity: 1, offset: 0.75 }, { transform: `translate(${x}px,${p.y - 20}px) translate(-50%,-50%) scale(1)`, opacity: 0 }], { duration: quick(1000) }).onfinish = () => n.remove();
   // The badges between the neighbours that made it light up too.
   if (by !== undefined) el.grid.querySelectorAll<HTMLElement>(`.link.${look}`).forEach((b) => b.animate([{ scale: 1 }, { scale: 1.6 }, { scale: 1 }], { duration: quick(420) }));
@@ -578,19 +781,56 @@ function shout(word: string, look: Look, by?: number): void {
 function shake(big: number): void {
   if (!calm) app.animate([{ transform: 'none' }, { transform: `translate(${big}px,${-big}px)` }, { transform: `translate(${-big}px,${big * 0.6}px)` }, { transform: 'none' }], { duration: quick(200) });
 }
+/** Time gained: the seconds fly into the countdown, which takes them in as they arrive. */
+function gained(tenths: number): void {
+  const from = local(el.body);
+  const to = local(el.far);
+  const n = h('b.pop.time', null, `+${sec(tenths)}초`);
+  el.fx.append(n);
+  const at = (x: number, y: number, k: number): string => `translate(${x}px,${y}px) translate(-50%,-50%) scale(${k})`;
+  n.animate([{ transform: at(from.x + 20, from.y + 30, 0.6) }, { transform: at(from.x + 46, from.y + 6, 1.5), offset: 0.35 }, { transform: at(from.x + 52, from.y + 2, 1.4), offset: 0.6 }, { transform: at(to.x, to.y, 0.9) }], { duration: quick(520), easing: 'ease-in' }).onfinish = () => {
+    n.remove();
+    flying = Math.max(0, flying - tenths);
+    sound.gain();
+    for (const node of [el.far, el.time]) node.animate([{ scale: 1, filter: 'brightness(1)' }, { scale: 1.45, filter: 'brightness(1.6)' }, { scale: 1, filter: 'brightness(1)' }], { duration: quick(360) });
+  };
+}
+/** How many layers are left, beside the 액, one plate for each. */
+let layersNow = 0;
+function pips(fog: number, shell: number): void {
+  const n = fog + shell;
+  // The shell is gone: what used to bounce hurts from now on, and its plate says so.
+  if (!shell && mode === 'fight') el.grid.querySelectorAll('.plate.bounces').forEach((p) => p.classList.remove('bounces'));
+  if (n === layersNow && el.pips.childElementCount === n) return;
+  if (n < layersNow) el.pips.animate([{ scale: 1 }, { scale: 1.4 }, { scale: 1 }], { duration: quick(300) });
+  layersNow = n;
+  el.pips.replaceChildren(...Array.from({ length: n }, (_, i) => h(`i.${i < shell ? 'shell' : 'fog'}`, { svg: i < shell ? SIGNS.shell : elIcon('wind') })), ...(n ? [h('b', null, `${n}겹`)] : []));
+}
+/** The kite that holds the 액 now, and the tenths of a second it has left. */
+let hold: { node: HTMLElement; label: HTMLElement; left: number } | null = null;
+function holding(): void {
+  if (!hold) return;
+  hold.left--;
+  hold.label.textContent = `${sec(hold.left)}초`;
+  if (hold.left > 0) return;
+  const { node } = hold;
+  hold = null;
+  node.animate([{ transform: 'none', opacity: 1 }, { transform: 'translateY(60px) rotate(50deg)', opacity: 0 }], { duration: quick(300) }).onfinish = () => node.remove();
+}
 function flash(): void {
   el.body.animate([{ filter: 'brightness(2.4)' }, { filter: 'brightness(1)' }], { duration: quick(180) });
 }
 function layers(kind: 'fog' | 'shell', left: number): void {
   el.body.querySelectorAll<SVGElement>(`.layer.${kind}`).forEach((n) => n.classList.toggle('off', Number(n.dataset.n) >= left));
 }
-const WORD = { miss: '빗나감', bounce: '튕김', none: '안 통함', ok: '' };
+const WORD = { miss: '빗나감', bounce: '팅', none: '안 통함', ok: '' };
 
 function play(beat: Beat): void {
   const paint = (): void => {
     health(beat.hp);
     layers('fog', beat.fog);
     layers('shell', beat.shell);
+    pips(beat.fog, beat.shell);
   };
   if (beat.type === 'end') {
     window.setTimeout(() => {
@@ -618,17 +858,16 @@ function play(beat: Beat): void {
   if (beat.type === 'hold') {
     // The kite leaves the table and stands over the house.
     box.classList.add('away');
-    const kite = h('i.bigkite', { svg: bareTool('kite', a.out ? 'plain' : look) });
+    const label = h('b', null, `${sec(beat.n)}초`);
+    const kite = h('div.bigkite', null, h('i', { svg: bareTool('kite', a.out ? 'plain' : look) }), h('span', null, h('i', { svg: JOBS.time }), '막는 중 ', label));
     el.sky.append(kite);
-    const from = local(box);
+    const from = spot(box);
     const to = local(kite);
-    kite.animate([{ transform: `translate(${from.x - to.x}px,${from.y - to.y}px) scale(.5)` }, { transform: 'none' }], { duration: quick(240), easing: 'ease-out' });
+    kite.animate([{ transform: `translate(${from.x - to.x}px,${from.y - to.y}px) scale(.5)` }, { transform: 'none' }], { duration: quick(200), easing: 'ease-out' });
     sound.fan();
     sound.shield();
-    shout('막았다!', 'plain');
-    window.setTimeout(() => {
-      kite.animate([{ transform: 'none', opacity: 1 }, { transform: 'translateY(60px) rotate(50deg)', opacity: 0 }], { duration: 300 }).onfinish = () => kite.remove();
-    }, (beat.n * 100) / speed);
+    shout('붙잡았다!', 'plain');
+    hold = { node: kite, label, left: beat.n };
     return;
   }
   act(beat, a, box, a.out ? 'plain' : look, paint);
@@ -636,9 +875,9 @@ function play(beat: Beat): void {
 let litTimer = 0;
 
 /** Each tool moves in its own way; the element decides the colour and what happens on arrival. */
-function act(beat: Act, a: Active, box: HTMLElement, look: Look, paint: () => void): void {
+function act(beat: Act & { fog: number; shell: number }, a: Active, box: HTMLElement, look: Look, paint: () => void): void {
   const tool = a.thing.tool!;
-  const from = local(box);
+  const from = spot(box);
   const big = a.thing.lv === 2;
   const art = box.querySelector('.art')!;
   const land = (): void => {
@@ -652,20 +891,33 @@ function act(beat: Act, a: Active, box: HTMLElement, look: Look, paint: () => vo
     const b = local(el.body);
     const turn = (Math.atan2(b.x - from.x, from.y - b.y) * 180) / Math.PI;
     const n = h(`i.shot.${look}${big ? '.big' : ''}`, null, h('i.trail'), h('i.shaft', { svg: bareTool('arrow', look) }));
+    const { how } = beat.hits[0]!;
+    const side = beat.t % 2 ? 1 : -1;
+    // In the fog it goes past; from a shell it jumps off again.
     fly(from, n, 300, () => {
+      if (how !== 'ok' && !calm) {
+        const p = local(el.body);
+        const x = p.x + (how === 'miss' ? side * 58 : 0);
+        const lost = h(`i.shot.lost${how === 'bounce' ? '.grey' : `.${look}`}`, null, h('i.shaft', { svg: bareTool('arrow', how === 'bounce' ? 'plain' : look) }));
+        el.fx.append(lost);
+        const at = (dx: number, y: number, turned: number, k: number): string => `translate(${x + dx}px,${p.y + y}px) translate(-50%,-50%) rotate(${turned}deg) scale(${k})`;
+        const way = how === 'miss' ? [{ transform: at(0, 0, turn, 1), opacity: 1 }, { transform: at(side * 26, -110, turn, 0.8), opacity: 0 }] : [{ transform: at(0, 24, turn, 0.8), opacity: 1 }, { transform: at(side * 60, -14, side * 150, 0.7), opacity: 1, offset: 0.4 }, { transform: at(side * 100, 120, side * 330, 0.6), opacity: 0 }];
+        lost.animate(way, { duration: quick(how === 'miss' ? 260 : 620), easing: 'ease-out' }).onfinish = () => lost.remove();
+      }
       if (beat.hits[0]!.how === 'ok') {
         el.body.animate([{ transform: 'none' }, { transform: 'translateY(-12px) scale(1.08,.92)' }, { transform: 'none' }], { duration: quick(200) });
         if (big) shake(3);
       }
       land();
-    }, { turn, from: 0.9 });
+    }, { turn, from: 0.9, dx: how === 'miss' ? side * 58 : 0 });
   } else if (tool === 'salt') {
     art.animate([{ transform: 'none' }, { transform: 'rotate(-26deg) translateY(-6px)', offset: 0.35 }, { transform: 'rotate(14deg)' }, { transform: 'none' }], { duration: quick(340) });
     sound.salt();
     const n = big ? 18 : 12;
     const bounced = beat.hits.some((x) => x.how === 'bounce');
+    const wide = beat.hits[0]!.how === 'miss' ? 2.4 : 1;
     for (let i = 0; i < n; i++) {
-      const dx = (((i * 53) % 100) - 50) * 0.9;
+      const dx = (((i * 53) % 100) - 50) * 0.9 * wide;
       const dy = ((i * 29) % 44) - 22;
       const grain = h(`i.grain.${look}`);
       fly(from, grain, 300 + (i % 4) * 25, () => {
@@ -673,7 +925,7 @@ function act(beat: Act, a: Active, box: HTMLElement, look: Look, paint: () => vo
         if (!bounced || calm) return;
         // Grains that could not get through jump off again.
         const p = local(el.body);
-        const g = h(`i.grain.${look}`);
+        const g = h('i.grain.grey');
         el.fx.append(g);
         g.animate([{ transform: `translate(${p.x + dx}px,${p.y + dy}px)` }, { transform: `translate(${p.x + dx * 2.6}px,${p.y + dy - 20}px)`, offset: 0.4 }, { transform: `translate(${p.x + dx * 3}px,${p.y + 70}px)`, opacity: 0 }], { duration: quick(420) }).onfinish = () => g.remove();
       }, { dx, dy, arc: dx * 1.6, delay: (i % 4) * 45, from: 0.6, to: 1 });
@@ -681,11 +933,15 @@ function act(beat: Act, a: Active, box: HTMLElement, look: Look, paint: () => vo
   } else if (tool === 'fan') {
     art.animate([{ transform: 'rotate(-34deg)' }, { transform: 'rotate(34deg)' }, { transform: 'rotate(-14deg)' }, { transform: 'none' }], { duration: quick(420) });
     sound.fan();
-    for (let i = 0; i < 3; i++) fly(from, h('i.gust', { svg: gust(look) }), 420, () => {
+    coming += beat.push ?? 0;
+    flying += beat.push ?? 0;
+    for (let i = 0; i < 3; i++) fly(from, h('i.gust', { svg: gust(look) }), 300, () => {
       if (i) return;
-      el.body.animate([{ transform: 'none' }, { transform: `translateY(${big ? -26 : -16}px) rotate(-14deg) scale(.86,1.12)` }, { transform: 'none' }], { duration: quick(420), easing: 'ease-out' });
+      // It jumps up the sky, further than its place really moves, and the seconds fly into the countdown in the same moment.
+      el.body.animate([{ transform: 'none' }, { transform: `translateY(${big ? -46 : -34}px) rotate(-14deg) scale(.86,1.14)`, offset: 0.4 }, { transform: 'none' }], { duration: quick(560), easing: 'ease-out' });
+      coming = Math.max(0, coming - (beat.push ?? 0));
       land();
-      pop(`${sec(beat.push ?? 0)}초 밀림`, 'wind.small', 0, 46);
+      if (beat.push) gained(beat.push);
     }, { delay: i * 90, from: 0.35, to: big ? 1.7 : 1.3, dy: 24 });
   } else if (tool === 'bell') {
     art.animate([{ transform: 'rotate(0)' }, { transform: 'rotate(24deg)' }, { transform: 'rotate(-20deg)' }, { transform: 'rotate(12deg)' }, { transform: 'none' }], { duration: quick(520) });
@@ -705,12 +961,12 @@ function act(beat: Act, a: Active, box: HTMLElement, look: Look, paint: () => vo
 }
 
 /** What the 액 suffers when a blow lands. */
-function arrive(beat: Act, a: Active): void {
+function arrive(beat: Act & { fog: number; shell: number }, a: Active): void {
   const sum = beat.hits.reduce((s, x) => s + x.n, 0);
   const dx = ((beat.id * 31 + beat.t * 7) % 64) - 32;
   const boosted = a.times > 1;
   if (beat.cleared) {
-    shout('휘잉!', 'wind');
+    shout(beat.fog ? '휘잉!' : '걷혔다!', 'wind');
     sound.fan();
   }
   if (beat.hits.length) {
@@ -719,8 +975,10 @@ function arrive(beat: Act, a: Active): void {
       sound.hit(sum);
       pop(String(sum), 'dealt', dx);
     } else {
-      sound.dull();
-      pop(WORD[beat.hits[0]!.how], 'none', dx, -20);
+      const { how } = beat.hits[0]!;
+      if (how === 'bounce') sound.ting();
+      else sound.whiff();
+      pop(WORD[how], 'none', dx < 0 ? -58 : 58, -20);
     }
   }
   const failed = [beat.fire, beat.water, beat.bolt].find((x) => x && x.how !== 'ok');
@@ -739,6 +997,7 @@ function arrive(beat: Act, a: Active): void {
     burst(local(el.body), a.ice ? 12 : 8, a.ice ? '#d8f8ff' : '#58aefc', 44);
     if (a.ice) shout('꽁꽁!', 'ice', beat.id);
     else if (beat.water.hurt) shout('치익!', 'water');
+    if (a.thing.tool !== 'kite' || a.ice) pop(`${sec(beat.water.n)}초 ${a.ice ? '얼림' : '늦춤'}`, 'time.small', dx, 40);
     if (beat.water.hurt) pop(String(beat.water.hurt), 'water', -dx, 12);
   }
   if (beat.bolt?.how === 'ok') {
@@ -758,8 +1017,11 @@ function arrive(beat: Act, a: Active): void {
       shake(5);
     }
     if (beat.cracked) {
-      shout('쩌적!', 'plain');
-      burst(p, 10, '#c9a878', 56);
+      // Every layer that goes is called out, however quickly they follow.
+      said.delete('쩌적!');
+      shout(beat.shell ? '쩌적!' : '다 깨졌다!', 'crack');
+      sound.crack();
+      burst(p, 12, '#c9a878', 62);
     }
   }
 }
@@ -769,12 +1031,14 @@ function calmDown(): void {
   delete el.foe.dataset.state;
   el.sky.classList.remove('dark');
   app.querySelectorAll('.bigkite').forEach((n) => n.remove());
-  el.moon.style.left = '4%';
+  hold = null;
+  pips(0, 0);
 }
 function finish(result: Result): void {
   el.fx.replaceChildren();
-  app.querySelectorAll('.gauge, .bigkite').forEach((n) => n.remove());
-  app.querySelectorAll('.away').forEach((n) => n.classList.remove('away'));
+  app.querySelectorAll('.bigkite').forEach((n) => n.remove());
+  hold = null;
+  pips(0, 0);
   el.go.textContent = '싸움 시작';
   sound.rate = 1;
   speed = 1;
@@ -791,15 +1055,17 @@ function finish(result: Result): void {
     }
     mode = 'won';
     app.dataset.mode = mode;
+    report(result);
     const next = ROUNDS[run.round + 1]!;
     el.panel.replaceChildren(
-      h('h2', null, '액을 쫓아냈어요!'),
-      h('div.gifts', null, h('small', null, '새로 받았어요'), h('span', null, ...next.gifts.map(mini))),
+      h('h2', null, '쫓아냈어요! 새로 받은 거예요'),
+      h('div.gifts', null, ...next.gifts.map(mini)),
       button('go', run.round + 1 === CHAPTER ? '둘째 마당으로' : '다음 판', () => {
         const from = run.nextId;
         run = advance(run);
         fresh = run.things.filter((t) => t.id >= from).map((t) => t.id);
         leave();
+        arrivals();
       }),
     );
     return;
@@ -809,10 +1075,23 @@ function finish(result: Result): void {
   sound.lose();
   const why = explain(run, result);
   marked = why.marked;
-  for (const id of marked) boxOf(id)?.append(h('b.mark', null, '!'));
+  report(result);
   el.panel.replaceChildren(h('h2.why', null, why.lines[0]!), h('p.why', null, why.lines[1]!), button('go', '다시 놓아 보기', leave));
 }
+/** The two figures as they turned out, over the table and dish by dish. */
+function report(result: Result): void {
+  const t = tally(run, result);
+  took = new Map(t.each.map((x) => [x.id, x]));
+  const { harm } = totals(run);
+  figures(t.harm, t.time);
+  el.harmOf.textContent = `1초에 준 피해 · 싸움 전 ${num(harm)}`;
+  el.timeOf.textContent = '번 시간';
+  el.harmBy.textContent = el.timeBy.textContent = '';
+  track(result.time, ROUNDS[run.round]!.foe.far + t.time);
+  table(run);
+}
 function leave(): void {
+  took = null;
   el.panel.hidden = true;
   calmDown();
   mode = 'lay';
@@ -846,6 +1125,7 @@ new ResizeObserver(() => {
 }).observe(app);
 render();
 if (mode === 'end') finale();
+else arrivals();
 
 // For the smoke test.
-Object.assign(window, { __giun: { get run() { return run; }, get mode() { return mode; }, get cell() { return cell; } } });
+Object.assign(window, { __giun: { get run() { return run; }, get mode() { return mode; }, get cell() { return cell; }, get scene() { return !!scene; } } });

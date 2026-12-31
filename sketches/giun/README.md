@@ -15,6 +15,18 @@ Put an element into a tool, lay the tools on a low table, watch them drive the �
 - **Rounds.** New things each round, all kept. 1 얼음 (화살, 불). 2 불 (소금, 물). 3 얼음 (바람). 4 안개 (부채, 화살). 5 껍질 (벼락, 방울). 6 큰 얼음 (불, 방패연). 7 짙은 안개 (바람, 소금). 8 두꺼운 껍질 (물, 벼락). 9 안개 낀 불 (화살, 물). 10 껍질 쓴 얼음 (바람, 불).
 - **Loss.** How close it was, one cause, the things marked. The table stays as it was.
 
+## How it explains itself
+
+- **Three jobs**, each with one colour and one sign on the dish, the shelf, the gifts to come and the card: 피해 (red, 화살 and 소금), 시간 (violet, 부채 and 방패연), 옆 (cream, 방울). The plates beside a picture name the unit and give one action: 피해 9, 밀기 0.3초, 옆 30%. Fire or lightning in a fan adds a red plate to the violet one. An element that counts for nothing gets a grey plate with the reason (불엔 / 불 0). 팅 on a plate: too small for the shell that is still there.
+- **The strip** over the table adds up the plates (`core/totals.ts`, no fight is played). *1초에 피해*: each thing's harm per action divided by how often it acts. *버는 시간*: what each thing buys while the 액 comes down once. Neighbours, bells and nature count; layers of fog and shell, the end of the night and overkill do not, and the label says 안개 걷힌 뒤 or 껍질 깬 뒤. A kite works once per descent, so its harm is spread over one. Tapping the strip shows each thing's part.
+- **One track for time**: 5 seconds from sky to house, lengthened by the time bought, up to the morning at 9. In the fight a dot runs along it and the house moves away. A figure that would reach past the morning is not cut down, but the track is full.
+- **After a fight** the strip and the dishes show what happened: harm and seconds per tool (`tally`), extra turns for a bell. The harm adds up to the health lost, the seconds to how late the 액 arrived.
+- **Scenes** (`app/demo.ts`): the first time a tool or a nature arrives, two or three seconds of it at work. A tap goes on. The same scene loops small on the card of a tapped thing (or of the 액); tapping that plays it big again.
+- **The fight**: a push throws the 액 up and its seconds fly into the countdown; a kite counts down what it still holds; layers are counted beside the 액; small hits bounce with 팅, misses go past.
+- Reactions and a bell's help are marked on the edge between two dishes. Nothing may cover a picture or a plate; the smoke test measures it.
+
+Known oddity: 물 in a 방패연 slows nothing, because the 액 has already arrived when the kite touches it (ice does stop it, and it hurts a 불 액). The plate says 집 앞 / 물 0.
+
 `core` is pure; the numbers are in `core/specs.ts`; `app` is the page.
 
 ## Commands (from the repository root)

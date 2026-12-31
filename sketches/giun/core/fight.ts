@@ -6,7 +6,7 @@ import type { Act, Active, Beat, How, Result, Run, Share, Step } from './types';
 export function fight(run: Run, log = true, ban: Without = {}): Result {
   const { foe } = ROUNDS[run.round]!;
   const crew = active(run, ban).filter((a) => a.thing.tool);
-  const shares = new Map<number, Share>(crew.map((a) => [a.thing.id, { id: a.thing.id, harm: 0, delay: 0, wasted: 0, missed: 0 }]));
+  const shares = new Map<number, Share>(crew.map((a) => [a.thing.id, { id: a.thing.id, harm: 0, delay: 0, bought: 0, wasted: 0, missed: 0 }]));
   const beats: Beat[] = [];
   const steps: Step[] = [];
   /** Harm from fire still to come, by the tick it falls on. */
@@ -19,6 +19,14 @@ export function fight(run: Run, log = true, ban: Without = {}): Result {
   let dist = foe.far * 2;
   let slow = 0;
   let stop = 0;
+  /** Whose slowing and whose ice is being used up, first come first served. Only for the shares; the fight itself never looks at them. */
+  const slows: { by: number; left: number }[] = [];
+  const stops: { by: number; left: number }[] = [];
+  const spend = (from: typeof slows, tenths: number): void => {
+    const first = from[0]!;
+    shares.get(first.by)!.bought += tenths;
+    if (--first.left === 0) from.shift();
+  };
   let t = 0;
   let home = false;
 
@@ -44,8 +52,9 @@ export function fight(run: Run, log = true, ban: Without = {}): Result {
     if (thing.tool === 'fan') {
       const before = dist;
       dist = Math.min(foe.far * 2, dist + a.n * 2);
-      beat.push = a.n;
-      share.delay += (dist - before) / 2;
+      beat.push = (dist - before) / 2;
+      share.delay += beat.push;
+      share.bought += beat.push;
     }
     if (thing.el === 'bolt' && extra) {
       if (fog > 0) {
@@ -80,6 +89,7 @@ export function fight(run: Run, log = true, ban: Without = {}): Result {
       else {
         if (a.ice) stop += extra;
         else slow += extra * 2;
+        (a.ice ? stops : slows).push({ by: thing.id, left: a.ice ? extra : extra * 2 });
         share.delay += extra;
         if (foe.burning) beat.water.hurt = hurt(thing.id, extra * DOUSE);
       }
@@ -100,10 +110,12 @@ export function fight(run: Run, log = true, ban: Without = {}): Result {
     let state: Step['state'] = '';
     if (stop > 0) {
       stop--;
+      spend(stops, 1);
       state = 'stop';
     } else if (dist > 0) {
       if (slow > 0) {
         slow--;
+        spend(slows, 0.5);
         dist--;
         state = 'slow';
       } else dist -= 2;
@@ -114,6 +126,7 @@ export function fight(run: Run, log = true, ban: Without = {}): Result {
         if (kite.left === kite.a.n && log) beats.push({ type: 'hold', t, id: kite.a.thing.id, n: kite.a.n, hp, fog, shell });
         kite.left--;
         shares.get(kite.a.thing.id)!.delay++;
+        shares.get(kite.a.thing.id)!.bought++;
         state = 'held';
         if ((kite.a.n - kite.left) % TOUCH === 0 && kite.a.thing.el) act(kite.a);
       }
