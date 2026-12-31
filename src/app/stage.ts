@@ -1,65 +1,60 @@
-import { balance, BEAM, createGame, isExposed, neighbours, roomsOf, SHAPES, toBurn, type GameEvent, type GameState, type Kind } from '../core';
+import { balance, BEAM, createGame, isExposed, LINE, isTag, neighbours, roomsOf, SHAPES, toBurn, type GameEvent, type GameState, type Kind, type Talisman } from '../core';
 import { buzz, type Sound } from './audio';
 import { h } from './dom';
 import type { Fx } from './fx';
-import { HOUSE, KIND_ICONS, LUCK_COLOURS, MAGPIE, pictogram } from './icons';
-import { S } from './strings';
+import { HOUSE, KIND_ICONS, LUCK_COLOURS, pictogram } from './icons';
 import { Strip, type Fire } from './strip';
+import { S } from './strings';
+import { talisman } from './tray';
 
 /** Milliseconds. Every number that decides how the game feels is here. */
 const T = {
-  fly: 150, bean: 150, gap: 64, fastest: 34, open: 45,
+  bean: 150, gap: 64, fastest: 34, open: 45,
   /** A chain, one beat after the other. Each row: the first time this fire is ever seen, the second, later on. */
   hold: 170,
   wake: [560, 460, 380], pair: [950, 700, 520],
   /** The shape lies on the board before it burns, then the next one waits. */
-  stamp: [300, 220, 160], after: [250, 190, 140],
-  /** A glowing tag calls a talisman: the spark on its way, then the jump. */
-  spark: 260, jump: 200,
+  stamp: [300, 220, 160], after: [220, 170, 130],
+  /** A line that goes out: the message stands alone this long. */
+  broke: 1500,
   /** From the second tag of a talisman on its shape is known, and a long run rattles along. */
-  again: 0.6, run: 0.35,
-  /** From the fourth link on every link is this much quicker than the last, down to `least`. */
-  tempo: 0.8, least: 0.36,
+  again: 0.6, run: 0.35, rush: 0.2,
+  /** Every link after the first fire is this much quicker than the one before. */
+  tempo: 0.8,
   /** Hurried along, by this much. */
   hurry: 10,
-  leave: 110, end: 320,
+  end: 320, read: 800,
 };
 const COLOURS = ['#f2779f', '#f19a26', '#4f97f0', '#82c341', '#a97df0'];
 
 interface Paper {
   el: HTMLElement;
   slot: number;
+  kind: Kind;
   /** When its last planned act happens. */
   busy: number;
   ticks: number;
-  smoking: boolean;
   /** Whose fire it burns with. */
   shapes: Kind[];
   pace: number;
   tempo: number;
 }
-
-/** The lanes, as far as the stage has a say in them. */
-export interface Fuel {
-  at(lane: number): DOMRect;
-  take(lane: number): DOMRect;
-  release(lane: number, paper: HTMLElement, still: boolean): void;
-}
-
-export function talisman(kind: Kind, share: number, extra = ''): HTMLElement {
-  const face = h('span.face', null, h('span.seal', { svg: KIND_ICONS[kind] }), h('span.pic', { svg: pictogram([kind]) }));
-  return h(`div.talisman${extra}`, { 'data-kind': kind }, face, h('b', null, share));
+/** A talisman on the gate, before the line is lit. */
+export interface Laid extends Talisman {
+  shapes: Kind[];
+  /** What is written on it. */
+  label: string;
 }
 
 /**
- * The house and the gate. The engine has already decided everything; this plays its events on one shared timeline,
- * where every talisman keeps its own clock, so the runs of several taps overlap. A tag never falls before the one that covered it.
- * Fire is the exception: once a talisman catches, everything else holds still and the chain goes one beat at a time.
+ * The house and the gate. The engine has already decided everything; this plays its events on one timeline,
+ * one talisman after the other, and once there is fire one tag after the other.
  */
 export class Stage {
   readonly house = h('div.house', { svg: HOUSE });
   readonly tags = h('div.tags');
-  readonly board = h('div.board', null, this.house, this.tags);
+  readonly rooms = h('div.rooms');
+  readonly board = h('div.board', null, this.house, this.tags, this.rooms);
   readonly scene = h('div.scene', null, h('div.stars'), h('div.warmth'), this.board, h('div.veil'));
   readonly strip = new Strip();
   readonly slots = h('div.slots');
@@ -77,11 +72,8 @@ export class Stage {
   private clock = performance.now();
   private real = performance.now();
   private hurryTo = 0;
-  /** When everything planned so far is over, and when the last chain is. */
+  /** When everything planned so far is over. */
   private end = 0;
-  private chainEnd = 0;
-  private slotOf = new Map<number, number>();
-  private nextSmoke = 0;
   private size = 20;
   private origin = { x: 0, y: 0 };
   private slotAt: { x: number; y: number }[] = [];
@@ -91,7 +83,7 @@ export class Stage {
   /** By colour, tags less share, as far as the screen has got. */
   private short: number[] = [];
 
-  constructor(private readonly root: HTMLElement, private readonly fx: Fx, private readonly sound: Sound, private readonly fuel: Fuel, private readonly goal: (left: number) => void) {
+  constructor(private readonly root: HTMLElement, private readonly fx: Fx, private readonly sound: Sound, private readonly take: (id: number) => void, private readonly goal: (left: number) => void) {
     const frame = (): void => {
       this.advance(performance.now());
       requestAnimationFrame(frame);
@@ -126,24 +118,16 @@ export class Stage {
     this.fx.rate = this.sound.rate = rate;
     this.clock += dt * rate;
     while (this.queue.length && this.queue[0]!.at <= this.clock) this.queue.shift()!.run();
-    if (now > this.nextSmoke) {
-      this.nextSmoke = now + 210;
-      for (const p of this.live.values())
-        if (p.smoking) {
-          const c = this.slotAt[p.slot];
-          if (c) this.fx.smoke(c.x, c.y - 26, 11);
-        }
-    }
     this.fx.draw(now);
   }
 
-  /** Shows a state at once, dropping whatever was still playing. `lights` is how many lights earlier levels have lit. */
+  /** Shows a state at once, dropping whatever was still playing. `lights` is how many of the house's twelve lights are on. */
   show(state: GameState, lights: number, enter: boolean): void {
     this.state = state;
     this.queue = [];
     this.live.clear();
     this.fx.clear();
-    this.hurryTo = this.end = this.chainEnd = 0;
+    this.hurryTo = this.end = 0;
     this.root.classList.remove('hush', 'ablaze');
     this.lights = lights;
     // A beam never opens.
@@ -169,17 +153,8 @@ export class Stage {
       return el;
     });
     this.tags.replaceChildren(...beams, ...this.cells.filter((c) => c !== null));
-    const n = state.slots.length;
-    this.gate.style.setProperty('--n', String(n));
-    this.slots.replaceChildren(...state.slots.map((_, i) => h(`div.slot${i === 4 ? '.lent' : ''}`, i === 4 ? { 'aria-label': S.magpieHere } : null, i === 4 ? h('span.magpie', { svg: MAGPIE }) : null)));
+    this.slots.replaceChildren(...Array.from({ length: LINE }, () => h('div.slot')));
     this.papers.replaceChildren();
-    state.slots.forEach((t, i) => {
-      if (!t) return;
-      const p = this.paper(t.id, t.kind, t.left, i);
-      p.smoking = true;
-      p.el.classList.add('waiting');
-    });
-    this.pressure(state);
     this.glow();
     this.layout();
   }
@@ -206,24 +181,60 @@ export class Stage {
     return { x: this.origin.x + ((cell % cols) + 0.5) * this.size, y: this.origin.y + (Math.floor(cell / cols) + 0.5) * this.size };
   }
 
-  private paper(id: number, kind: Kind, left: number, slot: number, now = true): Paper {
-    const el = talisman(kind, left, '.stuck');
-    this.slotOf.set(id, slot);
-    el.style.setProperty('--slot', String(slot));
-    el.dataset.slot = String(slot);
-    if (now) this.papers.append(el);
-    const p: Paper = { el, slot, busy: 0, ticks: 0, smoking: false, shapes: [], pace: 0, tempo: 1 };
-    this.live.set(id, p);
-    return p;
+  /** The line as it is being composed. `from` is where the newest one lay in the tray. */
+  lay(line: readonly Laid[], from: DOMRect | null): void {
+    this.live.clear();
+    this.papers.replaceChildren(
+      ...line.map((t, slot) => {
+        const el = talisman(t.kind, t.share, t.shapes, `.stuck${slot ? '' : '.first'}`);
+        el.append(h('em.label', null, t.label));
+        el.style.setProperty('--slot', String(slot));
+        el.setAttribute('role', 'button');
+        el.setAttribute('aria-label', `${S.kinds[t.kind]} ${t.share} ${t.label}`);
+        el.addEventListener('pointerdown', (e) => e.button === 0 && !this.busy && this.take(t.id));
+        this.live.set(t.id, { el, slot, kind: t.kind, busy: 0, ticks: 0, shapes: t.shapes, pace: 0, tempo: 1 });
+        return el;
+      }),
+    );
+    const last = line.at(-1);
+    if (!from || !last) return;
+    const root = this.root.getBoundingClientRect();
+    const to = this.slotAt[line.length - 1]!;
+    const dx = from.left - root.left + from.width / 2 - to.x;
+    const dy = from.top - root.top + from.height / 2 - to.y;
+    this.live.get(last.id)!.el.animate([{ transform: `translate(${dx}px,${dy}px) scale(.8)` }, { transform: 'scale(1.1)', offset: 0.8 }, { transform: 'none' }], { duration: 170, easing: 'cubic-bezier(.3,.7,.4,1)' });
   }
 
-  /** How full the gate is follows the engine, not the animation. */
-  private pressure(state: GameState): void {
-    const free = state.slots.filter((s) => s === null).length;
-    [...this.slots.children].forEach((el, i) => {
-      el.classList.toggle('taken', state.slots[i] !== null);
-      el.classList.toggle('last', free === 1 && state.slots[i] === null && state.status === 'playing');
-    });
+  /** Outlines the rooms. `cleared` ones only keep their light. */
+  select(room: number): void {
+    const { cols, def } = this.state;
+    const of = roomsOf(def);
+    const many = Math.max(...of) > 0;
+    this.board.classList.toggle('many', many);
+    this.rooms.replaceChildren(
+      ...(many ? Array.from({ length: Math.max(...of) + 1 }, (_, r) => r) : []).map((r) => {
+        const cells = of.flatMap((x, c) => (x === r ? [c] : []));
+        const xs = cells.map((c) => c % cols);
+        const ys = cells.map((c) => Math.floor(c / cols));
+        const [x, y] = [Math.min(...xs), Math.min(...ys)];
+        const clear = !cells.some((c) => isTag(this.state.tags[c]));
+        return h(`div.room${r === room ? '.sel' : ''}${clear ? '.clear' : ''}`, { 'data-room': r, style: `--x:${x};--y:${y};--w:${Math.max(...xs) - x + 1};--h:${Math.max(...ys) - y + 1}` }, h('b', null, clear ? '✓' : r + 1));
+      }),
+    );
+    this.cells.forEach((el, c) => el?.classList.toggle('far', many && of[c] !== room));
+  }
+  /** The room under a point of the page, if any. */
+  roomAt(x: number, y: number): number | null {
+    for (const el of this.rooms.children) {
+      const r = el.getBoundingClientRect();
+      if (x >= r.left - 6 && x <= r.right + 6 && y >= r.top - 6 && y <= r.bottom + 6) return Number((el as HTMLElement).dataset.room);
+    }
+    return null;
+  }
+  /** Makes tags stand out: what stopped a line, or what was left at the end. */
+  point(cells: readonly number[]): void {
+    this.tags.querySelectorAll('.ask').forEach((el) => el.classList.remove('ask'));
+    for (const c of cells) this.cells[c]?.classList.add('ask');
   }
 
   private glow(): void {
@@ -242,67 +253,61 @@ export class Stage {
     this.goal(some.reduce((a, b) => a + b));
   }
 
-  /**
-   * Plays what one tap did. `from` is where the talisman lay in its lane; `still` that the lanes wait to be told what leaves them; `sight` says how often a fire has been seen before.
-   */
-  play(after: GameState, events: GameEvent[], from: DOMRect, still: boolean, sight: (shapes: Kind[]) => number, done: (outcome: 'won' | 'lost') => void): void {
-    const now = this.clock;
+  /** Plays what lighting the line on the gate did. `sight` says how often a fire has been seen before. */
+  play(after: GameState, events: GameEvent[], sight: (shapes: Kind[]) => number, done: () => void): void {
     const kinds = [...after.def.rows.join('')].map(Number);
     this.state = after;
-    this.pressure(after);
     this.strip.clear();
-    // A tap in the middle of a chain hurries it along; what the tap does comes after it.
-    const start = Math.max(now, this.chainEnd);
-    if (this.chainEnd > now) this.hurry();
-    let end = start;
-    let spare = 0;
-    /** The next beat of the chain. */
-    let beat = 0;
+    this.point([]);
+    /** The next beat. */
+    let beat = this.clock + 120;
+    let end = beat;
     let burnt = 0;
-    let links = 0;
-    /** Called by fire: it burns as soon as it lands. */
-    let called = false;
-    const tempo = (link: number) => Math.max(T.least, T.tempo ** Math.max(0, link - 3));
     const fires: Fire[] = [];
-    /** Lighters stay on the gate until they have passed their fire on. */
-    const passes = new Map<number, number>();
-    events.forEach((e, i) => e.type === 'ignite' && e.by !== null && passes.set(e.by, i));
-    const owing = new Map<number, Paper>();
-    const kindOf = new Map<number, Kind>();
+    const acted: Paper[] = [];
+    let broke = false;
 
-    events.forEach((e, i) => {
-      if (e.type === 'stick') {
-        // Whoever is still finishing here on screen floats up and leaves the slot to the new one.
-        this.papers.querySelectorAll(`[data-slot="${e.slot}"]`).forEach((old) => old.classList.add('over'));
-        const p = this.paper(e.who, e.kind, e.share, e.slot);
-        this.land(p, from, T.fly + 50);
-        p.busy = Math.max(start, now + T.fly);
-        this.at(now + T.fly, () => {
-          this.sound.thud();
-          buzz(8);
-        });
-      } else if (e.type === 'join') {
-        const p = this.paper(e.who, e.kind, e.share, e.slot, false);
-        const k = tempo(links + 1);
-        const at = Math.max(beat, end) + 40;
-        this.at(at, () => {
-          this.sound.call(links, (T.spark * k) / 1000);
-          this.call(e.cell, e.lane, T.spark * k);
-        });
-        const off = at + T.spark * k;
-        beat = off + T.jump * k;
-        this.at(off, () => {
-          this.papers.querySelectorAll(`[data-slot="${e.slot}"]`).forEach((old) => old.classList.add('over'));
-          this.papers.append(p.el);
-          this.land(p, this.fuel.take(e.lane), T.jump * k + 40);
-        });
-        this.at(beat, () => this.sound.thud());
-        called = true;
-        end = Math.max(end, beat);
-      } else if (e.type === 'hit' && !e.chain) {
+    for (const e of events) {
+      if (e.type === 'link') {
         const p = this.live.get(e.who)!;
-        const first = p.ticks === 0 ? T.bean : 0;
-        const when = Math.max(p.busy + Math.max(T.fastest, T.gap - p.ticks * 3) + first, this.openAt(e.cell) + T.open);
+        acted.push(p);
+        const lighter = acted.at(-2);
+        if (!lighter) {
+          this.at(beat, () => {
+            p.el.classList.add('acting');
+            this.sound.thud();
+            buzz(8);
+          });
+          continue;
+        }
+        const pair = e.shapes.length > 1;
+        const seen = sight(e.shapes);
+        p.pace = Math.min(2, seen);
+        p.tempo = T.tempo ** (e.link - 1);
+        p.ticks = 1;
+        // Everything before it comes to rest first.
+        const at = Math.max(beat, end) + T.hold;
+        const length = (pair ? T.pair : T.wake)[p.pace]! * p.tempo;
+        const fire: Fire = { kind: e.kind, shapes: e.shapes, lighter: lighter.kind };
+        fires.push(fire);
+        this.at(at, () => {
+          this.root.classList.add('hush', 'ablaze');
+          this.strip.wake(fire, e.link + 1, seen === 0);
+          lighter.el.classList.remove('acting');
+          p.el.classList.add('woken');
+          this.pass(lighter.slot, p.slot, lighter.kind, length * 0.42);
+        });
+        this.at(at + length * 0.42, () => this.ignite(p, e.link, e.shapes));
+        beat = at + length;
+        this.at(beat - 60, () => {
+          this.root.classList.remove('hush');
+          p.el.classList.remove('woken');
+        });
+        p.busy = beat;
+        end = Math.max(end, beat);
+      } else if (e.type === 'hit' && !e.link) {
+        const p = this.live.get(e.who)!;
+        const when = Math.max(Math.max(p.busy, beat) + Math.max(T.fastest, T.gap - p.ticks * 3) + (p.ticks ? 0 : T.bean), this.openAt(e.cell) + T.open);
         p.busy = when;
         const n = p.ticks++;
         this.gone[e.cell] = when;
@@ -316,20 +321,19 @@ export class Stage {
       } else if (e.type === 'hit') {
         const p = this.live.get(e.who)!;
         const n = p.ticks++;
-        const quick = p.tempo * (n > 4 ? T.run : n > 1 ? T.again : 1);
+        const quick = p.tempo * (n > 6 ? T.rush : n > 3 ? T.run : n > 1 ? T.again : 1);
         const lie = T.stamp[p.pace]! * quick;
         const at = beat;
         const when = at + lie;
         this.gone[e.cell] = when;
-        const { shapes } = p;
         this.at(at - Math.min(T.bean, lie), () => this.throwBean(p, e.cell, true));
         this.at(at, () => {
-          this.sound.stamp(n, e.chain);
-          this.stamp(e.cell, shapes, lie + 90);
+          this.sound.stamp(n, e.link);
+          this.stamp(e.cell, p.shapes, lie + 90);
         });
         this.at(when, () => {
           this.count(p, e.left);
-          this.sound.tick(n, e.chain);
+          this.sound.tick(n, e.link);
           this.drop(e.cell, true);
         });
         p.busy = when;
@@ -337,7 +341,7 @@ export class Stage {
         end = Math.max(end, when);
       } else if (e.type === 'burn') {
         const far = Math.max(Math.abs((e.cell % after.cols) - (e.from % after.cols)), Math.abs(Math.floor(e.cell / after.cols) - Math.floor(e.from / after.cols)));
-        const when = this.gone[e.from]! + far * 30 * this.live.get(e.who)!.tempo;
+        const when = this.gone[e.from]! + far * 30;
         this.gone[e.cell] = when;
         burnt++;
         const kind = kinds[e.cell]!;
@@ -348,94 +352,54 @@ export class Stage {
           this.need();
         });
         end = Math.max(end, when);
-      } else if (e.type === 'wait') {
-        const p = this.live.get(e.who)!;
-        const when = Math.max(p.busy + 70, beat);
-        this.at(when, () => {
-          p.smoking = true;
-          p.el.classList.remove('fire');
-          p.el.classList.add('waiting');
-          p.el.querySelector('.pic')!.innerHTML = pictogram([Number(p.el.dataset.kind) as Kind]);
-          this.sound.smoulder();
-        });
-        p.ticks = Math.max(1, p.ticks);
-        end = Math.max(end, when);
-      } else if (e.type === 'ignite') {
-        const p = this.live.get(e.who)!;
-        const kind = e.shapes[0]!;
-        kindOf.set(e.who, kind);
-        const pair = e.shapes.length > 1;
-        const seen = sight(e.shapes);
-        p.pace = Math.min(2, seen);
-        p.shapes = e.shapes;
-        p.ticks = 1;
-        links = e.chain;
-        p.tempo = tempo(links);
-        // Everything else comes to rest first.
-        const at = Math.max(beat, end, this.end) + (called ? 0 : T.hold * p.tempo);
-        called = false;
-        const length = (pair ? T.pair : T.wake)[p.pace]! * p.tempo;
-        const lands = at + (pair ? length * 0.42 : 0);
-        const fire: Fire = { who: e.who, by: e.by, kind, shapes: e.shapes, lighter: e.by === null ? null : kindOf.get(e.by)! };
-        fires.push(fire);
-        this.at(at, () => {
-          this.root.classList.add('hush', 'ablaze');
-          this.strip.wake(fire, e.chain, seen === 0);
-          p.el.classList.add('woken');
-          if (pair) this.pass(this.slotOf.get(e.by!)!, p.slot, fire.lighter!, length * 0.42);
-        });
-        this.at(lands, () => this.ignite(p, e.chain, e.shapes));
-        beat = at + length;
-        this.at(beat - 60, () => {
-          this.root.classList.remove('hush');
-          p.el.classList.remove('woken');
-        });
-        if (e.by !== null && passes.get(e.by) === i) {
-          const lighter = owing.get(e.by);
-          if (lighter) this.at(at + length * 0.6, () => this.leave(lighter));
-          owing.delete(e.by);
-        }
-        p.busy = beat;
-        end = Math.max(end, beat);
       } else if (e.type === 'leave') {
+        // It stays on the gate, spent, so that the line can be read to its end. What it did not use stays written on it.
         const p = this.live.get(e.who)!;
-        this.live.delete(e.who);
-        if ((passes.get(e.who) ?? -1) > i) owing.set(e.who, p);
-        else {
-          // Leftover share goes as soon as the last tag of its colour is off the house.
-          const when = Math.max(p.busy, e.spare ? end : 0) + T.leave;
-          this.at(when, () => this.leave(p));
-        }
-      } else if (e.type === 'discard') {
-        // Its colour is gone in the engine; on screen it goes when the last such tag does.
-        const last = this.gone.reduce((a, t, c) => (t !== Infinity && kinds[c] === e.kind ? Math.max(a, t) : a), now);
-        // Never before one that lay in front of it.
-        const when = Math.max(last, still ? Math.max(beat, end) : 0) + 160 + 90 * spare;
-        const n = spare++;
-        this.at(when, () => {
-          this.sound.spare(n);
-          this.fuel.release(e.lane, talisman(e.kind, e.share), still);
+        this.at(p.busy + 90, () => {
+          p.el.classList.add('done');
+          if (!e.spare) return;
+          p.el.classList.add('waste');
+          p.el.lastElementChild!.textContent = S.waste(e.spare);
+          this.short[p.kind]! += e.spare;
+          this.need();
         });
-        end = Math.max(end, when);
-      } else if (e.type === 'win' || e.type === 'lose') {
-        const last = this.gone.reduce((a, b) => (b === Infinity ? a : Math.max(a, b)), Math.max(end, beat));
-        this.at(last + T.end + (fires.length ? 500 : 0), () => done(e.type === 'win' ? 'won' : 'lost'));
+        end = Math.max(end, p.busy + 90);
+      } else if (e.type === 'break') {
+        broke = true;
+        const at = Math.max(beat, end) + T.hold;
+        this.at(at, () => {
+          this.root.classList.remove('hush', 'ablaze');
+          this.strip.say(e.kind, e.cell === null ? S.noneHere(e.kind) : S.buried(e.kind));
+          if (e.cell !== null) this.point([e.cell]);
+          this.sound.smoulder();
+          e.back.forEach((id, i) => {
+            const { el, slot } = this.live.get(id)!;
+            const { x, y } = this.slotAt[slot]!;
+            if (!i) this.fx.smoke(x, y - 20, 22);
+            el.classList.add('out');
+            el.animate([{ transform: 'none' }, { transform: 'translateX(-5px)' }, { transform: 'translateX(5px)' }, { transform: 'none' }], { duration: 260, delay: i * 60 });
+          });
+        });
+        end = beat = at + T.broke;
+        this.at(end - 200, () => {
+          for (const id of e.back) this.live.get(id)!.el.animate([{ transform: 'none', opacity: 1 }, { transform: 'translateY(90px) scale(.8)', opacity: 0 }], { duration: 200, easing: 'ease-in', fill: 'forwards' });
+        });
       }
-    });
-    if (fires.length) {
-      end = Math.max(end, beat);
-      this.chainEnd = end + 40;
-      this.at(this.chainEnd, () => {
-        this.root.classList.remove('hush', 'ablaze');
-        this.tags.querySelectorAll('.glow').forEach((t) => t.classList.remove('glow'));
-        this.strip.recap(fires, burnt);
-      });
     }
-    this.end = Math.max(this.end, end);
+    end = Math.max(end, beat) + 60;
+    this.at(end, () => {
+      this.root.classList.remove('hush', 'ablaze');
+      this.tags.querySelectorAll('.glow').forEach((t) => t.classList.remove('glow'));
+      if (!broke) this.strip.recap(acted.map((p) => p.kind), fires, burnt);
+    });
+    const stay = events.some((e) => e.type === 'leave' && e.spare) ? T.read : T.end;
+    this.end = end + stay + (after.status === 'playing' ? 0 : T.end);
+    this.at(end + stay - 60, () => acted.forEach((p) => this.leave(p)));
+    this.at(this.end, done);
   }
 
   private count(p: Paper, left: number): void {
-    p.el.lastElementChild!.textContent = String(left);
+    p.el.querySelector('.foot b')!.textContent = String(left);
     p.el.classList.remove('kick');
     void p.el.offsetWidth;
     p.el.classList.add('kick');
@@ -465,40 +429,10 @@ export class Stage {
       const q = k / 8;
       this.at(this.clock + ms * q, () => this.fx.flame(a.x + (b.x - a.x) * q, a.y - 6 - Math.sin(q * Math.PI) * 20, 24, 3));
     }
-    const lighter = this.papers.querySelector(`[data-slot="${from}"]:not(.over)`);
-    lighter?.animate([{ transform: 'scale(1)' }, { transform: 'scale(1.22)' }, { transform: 'scale(1)' }], { duration: ms, easing: 'ease-out' });
     const pic = h('span.pic.flying', { svg: pictogram([kind]), style: `left:${a.x - 23}px;top:${a.y - 40}px` });
     this.root.append(pic);
     pic.animate([{ transform: 'scale(.6)' }, { transform: 'scale(1.1)', offset: 0.25 }, { transform: `translate(${b.x - a.x}px,0) scale(1)` }], { duration: ms, easing: 'ease-in-out' }).onfinish = () => pic.remove();
     this.sound.pass(ms / 1000);
-  }
-
-  /** From where it lay to its slot. */
-  private land(p: Paper, from: DOMRect, ms: number): void {
-    const root = this.root.getBoundingClientRect();
-    const to = this.slotAt[p.slot]!;
-    const dx = from.left - root.left + from.width / 2 - to.x;
-    const dy = from.top - root.top + from.height / 2 - to.y;
-    p.el.animate([{ transform: `translate(${dx}px,${dy}px) scale(1.1)` }, { transform: 'scale(1.16)', offset: 0.85 }, { transform: 'none' }], { duration: ms / this.fx.rate, easing: 'cubic-bezier(.3,.7,.4,1)' });
-  }
-
-  /** A spark goes from a glowing tag down to the head of a lane. */
-  private call(cell: number, lane: number, ms: number): void {
-    if (this.fx.rate > 1) return;
-    const root = this.root.getBoundingClientRect();
-    const to = this.fuel.at(lane);
-    const a = this.centre(cell);
-    const b = { x: to.left - root.left + to.width / 2, y: to.top - root.top + to.height / 2 };
-    this.fx.ring(a.x, a.y, this.size * 1.3, 260);
-    this.cells[cell]?.animate([{ scale: 1 }, { scale: 1.4 }, { scale: 1 }], { duration: 240 });
-    for (let k = 0; k < 14; k++) {
-      const q = k / 13;
-      this.at(this.clock + ms * q, () => {
-        const y = a.y + (b.y - a.y) * q * q;
-        this.fx.flame(a.x + (b.x - a.x) * q, y, 15, 2);
-        this.fx.sparks(a.x + (b.x - a.x) * q, y, 1, 40);
-      });
-    }
   }
 
   private openAt(cell: number): number {
@@ -519,6 +453,7 @@ export class Stage {
     this.cells[cell] = null;
     this.standing--;
     this.glow();
+    el.classList.remove('ask');
     for (const n of neighbours(cell, this.state.cols, this.cells.length)) {
       const near = this.cells[n];
       if (hot && near?.classList.contains('deep')) near.classList.add('glow');
@@ -570,10 +505,7 @@ export class Stage {
     const pair = shapes.length > 1;
     const c = Math.min(chain + (pair ? 1.5 : 0), 6);
     const { x, y } = this.slotAt[p.slot]!;
-    p.smoking = false;
-    p.el.classList.remove('waiting');
     p.el.classList.add('fire');
-    if (pair) p.el.querySelector('.pic')!.innerHTML = pictogram(shapes);
     this.sound.ignite(chain);
     if (pair) this.sound.merge();
     buzz(c === 1 ? 30 : [35, 30, 35 + c * 15]);
@@ -589,22 +521,18 @@ export class Stage {
   }
 
   private leave(p: Paper): void {
-    p.smoking = false;
-    const hot = p.el.classList.contains('fire');
     const { x, y } = this.slotAt[p.slot]!;
-    if (hot) this.fx.flame(x, y, 20, 6);
-    p.el.classList.remove('waiting', 'kick');
-    const base = p.el.classList.contains('over') ? 'translateY(-44px) scale(.72)' : 'none';
-    p.el.animate([{ transform: base, opacity: 1 }, { transform: 'translateY(-56px) scale(.55)', opacity: 0 }], { duration: 260, easing: 'ease-in', fill: 'forwards' }).onfinish = () => p.el.remove();
+    if (p.el.classList.contains('fire')) this.fx.flame(x, y, 20, 4);
+    p.el.animate([{ transform: 'none', opacity: 1 }, { transform: 'translateY(-56px) scale(.55)', opacity: 0 }], { duration: 240, easing: 'ease-in', fill: 'forwards' });
   }
 
-  /** The level is won: its light goes on. */
-  win(): void {
-    this.lights++;
+  /** The level is won: its lights go on. */
+  win(count: number): void {
+    this.lights += count;
     this.standing = this.total; // the next light waits for the next level
     this.glow();
+    for (let k = 0; k < count; k++) this.house.querySelector(`[data-light="${this.lights - k}"]`)?.classList.add('new');
     const g = this.house.querySelector(`[data-light="${this.lights}"]`);
-    g?.classList.add('new');
     const root = this.root.getBoundingClientRect();
     const r = (g?.querySelector('.paper') ?? this.house).getBoundingClientRect();
     const x = r.left - root.left + r.width / 2;

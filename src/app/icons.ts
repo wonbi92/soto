@@ -12,13 +12,11 @@ export const KIND_ICONS: readonly string[] = [
 ];
 
 export const HAND = svg('<path d="M9 11V4.500a1.700 1.700 0 0 1 3.400 0V10l5.200 1c1.500.3 2.400 1.500 2.200 3l-.8 5c-.3 1.800-1.500 3-3.300 3h-3.500c-1.200 0-2.200-.5-3-1.400L4.600 15.600c-.6-.8-.5-1.800.2-2.400.7-.6 1.700-.5 2.300.1L9 15z" fill="#fff" stroke="#1c1a2e" stroke-width="1.300"/>');
-export const SPEAKER = svg('<path d="M4 9v6h4l5 4.500v-15L8 9z"/><path d="M16 8.500a5 5 0 0 1 0 7M18.500 6a8.500 8.500 0 0 1 0 12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>');
-export const MUTED = svg('<path d="M4 9v6h4l5 4.500v-15L8 9z"/><path d="M16.500 9.500l5 5M21.500 9.500l-5 5" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>');
 export const RESTART = svg('<path d="M5.500 8.500A8 8 0 1 1 4 13" fill="none" stroke="currentColor" stroke-width="2.300" stroke-linecap="round"/><path d="M4.500 3.500v6h6z"/>');
 export const GEAR = svg('<path d="M4 7h9M19 7h1M4 17h1M11 17h9" stroke="currentColor" stroke-width="2.300" stroke-linecap="round"/><circle cx="16" cy="7" r="2.700" fill="none" stroke="currentColor" stroke-width="2.200"/><circle cx="8" cy="17" r="2.700" fill="none" stroke="currentColor" stroke-width="2.200"/>');
 export const FLAME = svg('<path d="M12.500 1.500c1 4-4.500 6.500-5.800 11C5.500 17.500 8.500 22 12.300 22c4 0 7-3 6.700-7.200-.2-2.800-2-4.300-2.500-6.300-1 .8-1.600 1.700-1.700 3-2.300-2.500-1-6.500-2.300-10z"/>');
-/** Three wisps: this talisman would have to wait. */
-export const SMOKE = svg('<path d="M6 21c-3-3 2.500-5 0-8.500S7 7 5.500 4M12 21c-3-3.500 2.500-6 0-10s1.500-5 .5-8M18.500 21c-3-3 2.500-5 0-8.500S19.500 7 18 4" fill="none" stroke="currentColor" stroke-width="2.200" stroke-linecap="round"/>');
+export const BACK = svg('<path d="M8 5L3.500 9.500 8 14" fill="none" stroke="currentColor" stroke-width="2.300" stroke-linecap="round" stroke-linejoin="round"/><path d="M4 9.500h9.500a5.500 5.500 0 0 1 0 11H9" fill="none" stroke="currentColor" stroke-width="2.300" stroke-linecap="round"/>');
+export const LOG = svg('<path d="M5 4h14v16H5z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/><path d="M8.500 9h7M8.500 12.500h7M8.500 16h4" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>');
 
 export const LUCK_COLOURS = ['#d6447a', '#c9720c', '#2a6fd0', '#4f8f1c', '#7a48cc'];
 /** Where a fire reaches, on a 5×5 field around the tag it takes off. Two lucks are drawn in their own colours. */

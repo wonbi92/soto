@@ -129,7 +129,7 @@ export class Sound {
     this.tone({ f: 165, to: 70, type: 'sine', dur: 0.12, gain: 0.24 });
     this.noise(0.05, 0.16, 900);
   }
-  /** A talisman starts waiting. */
+  /** A line goes out before its end. */
   smoulder(): void {
     this.tone({ f: 98, to: 82, type: 'sine', dur: 0.5, gain: 0.2 });
     this.sweep(500, 260, 0.55, 0.16);
@@ -155,18 +155,9 @@ export class Sound {
   stamp(n: number, chain: number): void {
     this.tone({ f: pitch(Math.min(n, 5) + Math.min(chain, 10), 196), type: 'sine', dur: 0.09, gain: 0.16 });
   }
-  /** A glowing tag calls a talisman from its lane. */
-  call(chain: number, seconds: number): void {
-    const f = pitch(Math.min(chain, 11), 392);
-    this.tone({ f, to: f * 1.5, type: 'sine', dur: seconds, gain: 0.13 });
-  }
   /** Fire goes from one talisman to the next. */
   pass(seconds: number): void {
     this.sweep(400, 1700, seconds, 0.3);
-  }
-  /** The `n`-th talisman that was never needed goes away. */
-  spare(n: number): void {
-    this.tone({ f: pitch(5 + Math.min(n, 9), 392), type: 'sine', dur: 0.25, gain: 0.12 });
   }
   /** The house gets one light brighter. */
   light(): void {

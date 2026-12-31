@@ -1,56 +1,48 @@
 import { burnCells } from './shapes';
-import { BEAM, type Action, type GameEvent, type GameState, type Kind, type LevelDef, type Loss, type StepResult, type Stuck, type Unit } from './types';
+import { BEAM, type Action, type Cell, type GameEvent, type GameState, type Kind, type LevelDef, type Link, type Lit, type StepResult, type Talisman } from './types';
 
-export const SLOTS = 4;
-export const REWIND = 3;
+/** The most talismans in one line. */
+export const LINE = 4;
+export const UNDOS = 3;
 /** At most this much share on the talisman the magpie brings. */
 export const GIFT = 8;
 
-/** Talismans that never had to be used. Meaningful once the level is won. */
-export const saved = (s: GameState): number => s.def.lanes.join(' ').split(' ').filter(Boolean).length + Number(s.gift) - s.played;
+export const isTag = (cell: Cell | undefined): cell is Kind => cell !== null && cell !== undefined && cell !== BEAM;
 
-const parseLane = (lane: string): Unit[] =>
-  lane.split(' ').filter(Boolean).map((u) => {
-    const [kind, share] = u.split(':').map(Number);
-    return { kind: kind as Kind, share: share! };
+export const parseTray = (tray: string): Talisman[] =>
+  tray.split(' ').filter(Boolean).map((t, id) => {
+    const [kind, share] = t.split(':').map(Number);
+    return { id, kind: kind as Kind, share: share! };
   });
 
-/** For every colour: the tags on the house less the share still to come or waiting. Below nought there is share to spare. */
-export function balance(s: Pick<GameState, 'tags' | 'lanes' | 'slots'>): number[] {
+/** For every colour: tags less the share still in the tray. Fire brings it down; share that is lost unused brings it up. */
+export function balance(s: Pick<GameState, 'tags' | 'tray'>): number[] {
   const short = [0, 0, 0, 0, 0];
-  for (const t of s.tags) if (t !== null && t !== BEAM) short[t]!++;
-  for (const u of s.lanes.flat()) short[u.kind]! -= u.share;
-  for (const t of s.slots) if (t) short[t.kind]! -= t.left;
+  for (const t of s.tags) if (isTag(t)) short[t]!++;
+  for (const t of s.tray) short[t.kind]! -= t.share;
   return short;
 }
-/**
- * How many tags of every colour the talismans cannot take: these have to burn.
- * It never grows, and once it is nought the talismans alone are enough.
- */
-export const shortage = (s: Pick<GameState, 'tags' | 'lanes' | 'slots'>): number[] => balance(s).map((n) => Math.max(0, n));
-/** 불로 태울 액: the goal of the level, counted down as fire takes what no talisman is left for. */
-export const toBurn = (s: Pick<GameState, 'tags' | 'lanes' | 'slots'>): number => shortage(s).reduce((a, b) => a + b);
+/** How many tags of every colour no talisman is left for: these have to burn. */
+export const shortage = (s: Pick<GameState, 'tags' | 'tray'>): number[] => balance(s).map((n) => Math.max(0, n));
+/** 불로 태울 액: the goal of the level. */
+export const toBurn = (s: Pick<GameState, 'tags' | 'tray'>): number => shortage(s).reduce((a, b) => a + b);
 
-export function createGame(def: LevelDef, options: { slots?: number; rewound?: boolean; gift?: boolean } = {}): GameState {
+export function createGame(def: LevelDef, options: { gift?: boolean } = {}): GameState {
   const s: GameState = {
     def,
     cols: def.rows[0]!.length,
     tags: [...def.rows.join('')].map((c) => (c === '.' ? null : c === '#' ? BEAM : (Number(c) as Kind))),
-    lanes: def.lanes.map(parseLane),
-    slots: Array.from({ length: options.slots ?? SLOTS }, () => null),
-    taps: [],
-    played: 0,
-    rewound: options.rewound ?? false,
+    tray: parseTray(def.tray),
+    lines: [],
+    undos: UNDOS,
     gift: false,
     status: 'playing',
   };
   if (options.gift) {
-    // Of the colour that is shortest, at the end of the shortest lane.
     const short = shortage(s);
     const most = Math.max(...short);
     if (most) {
-      const lane = s.lanes.reduce((a, l) => (l.length < a.length ? l : a));
-      lane.push({ kind: short.indexOf(most) as Kind, share: Math.min(GIFT, most) });
+      s.tray.push({ id: s.tray.length, kind: short.indexOf(most) as Kind, share: Math.min(GIFT, most) });
       s.gift = true;
     }
   }
@@ -72,16 +64,16 @@ export function neighbours(cell: number, cols: number, count: number): number[] 
  * open air like any other: what can be seen to be bare is bare.
  */
 export function isExposed(state: Pick<GameState, 'tags' | 'cols'>, cell: number): boolean {
-  if (state.tags[cell] === null || state.tags[cell] === BEAM) return false;
+  if (!isTag(state.tags[cell])) return false;
   const near = neighbours(cell, state.cols, state.tags.length);
   return near.length < 4 || near.some((n) => state.tags[n] === null);
 }
 
-const rooms = new WeakMap<LevelDef, number[]>();
-/** Which room each cell belongs to: tags that touch at the start of the level, side by side, share one. Fire stays in its room. */
+const known = new WeakMap<LevelDef, number[]>();
+/** Which room each cell belongs to, -1 for none: tags that touch at the start of the level, side by side, share one. */
 export function roomsOf(def: LevelDef): number[] {
-  const known = rooms.get(def);
-  if (known) return known;
+  const had = known.get(def);
+  if (had) return had;
   const cells = def.rows.join('');
   const cols = def.rows[0]!.length;
   const room = [...cells].map(() => -1);
@@ -98,186 +90,122 @@ export function roomsOf(def: LevelDef): number[] {
         }
     n++;
   }
-  rooms.set(def, room);
+  known.set(def, room);
   return room;
 }
+export const roomCount = (def: LevelDef): number => Math.max(...roomsOf(def)) + 1;
+/** Tags still up in a room. */
+export const standing = (s: Pick<GameState, 'def' | 'tags'>, room: number): number => {
+  const rooms = roomsOf(s.def);
+  return s.tags.filter((t, c) => rooms[c] === room && isTag(t)).length;
+};
+/** The room to go on with when nobody has picked one; the last room once the house is clear. */
+export function firstRoom(s: Pick<GameState, 'def' | 'tags'>): number {
+  const n = roomCount(s.def);
+  for (let r = 0; r < n; r++) if (standing(s, r)) return r;
+  return n - 1;
+}
 
-/** The next tag for a talisman: the lowest exposed one of its colour first, after that the one closest to the last. */
-function nextTag(state: GameState, kind: Kind, last: number | null): number | null {
-  const { tags, cols } = state;
+const distance = (a: number, b: number, cols: number): number => (Math.floor(a / cols) - Math.floor(b / cols)) ** 2 + ((a % cols) - (b % cols)) ** 2;
+
+/** The next tag for a talisman: the lowest exposed one of its colour in the room first, after that the one closest to the last. */
+function nextTag(s: Pick<GameState, 'tags' | 'cols' | 'def'>, room: number, kind: Kind, last: number | null): number | null {
+  const rooms = roomsOf(s.def);
   let best: number | null = null;
   let score = Infinity;
-  for (let c = 0; c < tags.length; c++) {
-    if (tags[c] !== kind || !isExposed(state, c)) continue;
-    const row = Math.floor(c / cols);
-    const s = last === null ? -row : (row - Math.floor(last / cols)) ** 2 + ((c % cols) - (last % cols)) ** 2;
-    if (s < score) {
-      score = s;
+  for (let c = 0; c < s.tags.length; c++) {
+    if (rooms[c] !== room || s.tags[c] !== kind || !isExposed(s, c)) continue;
+    const far = last === null ? -Math.floor(c / s.cols) : distance(c, last, s.cols);
+    if (far < score) {
+      score = far;
       best = c;
     }
   }
   return best;
 }
+/** Whether a talisman of this colour would have something to take off in this room right now. */
+export const reaches = (s: Pick<GameState, 'tags' | 'cols' | 'def'>, room: number, kind: Kind): boolean => nextTag(s, room, kind, null) !== null;
 
-/** Whether a talisman of this colour would have something to do right now. */
-export const reaches = (state: GameState, kind: Kind): boolean => nextTag(state, kind, null) !== null;
-
-function tap(before: GameState, lane: number): StepResult {
-  if (before.status !== 'playing') return { state: before, events: [], error: 'over' };
-  const unit = before.lanes[lane]?.[0];
-  if (!unit) return { state: before, events: [], error: 'empty' };
-
-  const s: GameState = {
-    ...before,
-    tags: [...before.tags],
-    lanes: before.lanes.map((l, i) => (i === lane ? l.slice(1) : l)),
-    slots: before.slots.map((x) => x && { ...x }),
-    taps: [...before.taps, lane],
-    played: before.played + 1,
-  };
-  const events: GameEvent[] = [];
-  /** Where everyone who burns in this tap has been stuck. */
-  const seat = new Map(before.slots.flatMap((t, i) => (t ? [[t.id, i] as const] : [])));
-  const slot = s.slots.indexOf(null);
-  const played: Stuck = { ...unit, id: before.played, left: unit.share };
-  s.slots[slot] = played;
-  seat.set(played.id, slot);
-  events.push({ type: 'stick', who: played.id, lane, slot, kind: unit.kind, share: unit.share });
-
-  const lit = new Map<number, Kind>();
-  /** Which talisman's removal uncovered a cell in this tap, in the order it happened. */
-  const opened = new Map<number, number>();
-  /** The same for what fire uncovered: these glow for as long as the chain lasts, and call the head of a lane. */
-  const glowing = new Map<number, number>();
-  const room = roomsOf(s.def);
-  const isTag = (c: number): boolean => s.tags[c] !== null && s.tags[c] !== BEAM;
-  const remove = (cell: number, who: number, hot: boolean): void => {
-    s.tags[cell] = null;
-    for (const n of neighbours(cell, s.cols, s.tags.length))
-      if (isTag(n) && !opened.has(n) && !isExposed(before, n)) {
-        opened.set(n, who);
-        if (hot) glowing.set(n, who);
-      }
-  };
-
-  /** Takes tags off until the share is spent or nothing is in reach. On fire, whatever touches a removed tag burns, at no cost. */
-  const run = (t: Stuck, chain: number, shapes: Kind[], from: number | null = null): void => {
-    let last = from;
-    while (t.left > 0) {
-      const cell = nextTag(s, t.kind, last);
-      if (cell === null) return;
-      remove(cell, t.id, chain > 0);
-      t.left--;
-      events.push({ type: 'hit', who: t.id, cell, left: t.left, chain });
-      if (chain)
-        for (const n of burnCells(cell, shapes, s.cols, s.tags.length))
-          if (isTag(n) && room[n] === room[cell]) {
-            remove(n, t.id, true);
-            events.push({ type: 'burn', who: t.id, cell: n, from: cell, chain });
-          }
-      last = cell;
+/** The buried tag of this colour that is closest to open air. */
+export function nearestBuried(s: Pick<GameState, 'tags' | 'cols' | 'def'>, room: number, kind: Kind): number | null {
+  const rooms = roomsOf(s.def);
+  const outer = s.tags.flatMap((_, c) => (rooms[c] === room && isExposed(s, c) ? [c] : []));
+  let best: number | null = null;
+  let score = Infinity;
+  s.tags.forEach((t, c) => {
+    if (t !== kind || rooms[c] !== room) return;
+    const far = Math.min(...outer.map((o) => distance(c, o, s.cols)));
+    if (far < score) {
+      score = far;
+      best = c;
     }
-  };
-  const sweep = (): void => {
-    for (const [i, t] of s.slots.entries())
-      if (t && (t.left === 0 || !s.tags.includes(t.kind))) {
-        s.slots[i] = null;
-        events.push({ type: 'leave', who: t.id, spare: t.left });
-      }
-  };
-  const waiting = (): Stuck[] => s.slots.filter((t) => t !== null).sort((a, b) => a.id - b.id);
-
-  run(played, 0, []);
-  sweep();
-  if (s.slots[slot] === played) events.push({ type: 'wait', who: played.id });
-
-  /**
-   * The leftmost lane whose head has the colour of a glowing tag. It needs a slot, and one more must stay free after it:
-   * a chain never fills the gate.
-   */
-  const called = (): { lane: number; cell: number } | null => {
-    if (s.slots.filter((t) => t === null).length < 2) return null;
-    for (const [lane, [head]] of s.lanes.entries()) {
-      const cell = head && [...glowing.keys()].find((c) => s.tags[c] === head.kind);
-      if (cell !== undefined) return { lane, cell };
-    }
-    return null;
-  };
-  const join = (lane: number, cell: number): Stuck => {
-    const [head, ...rest] = s.lanes[lane]!;
-    const by = glowing.get(cell)!;
-    // Along the gate from the one that called it, so that fire is seen to move.
-    const after = seat.get(by)!;
-    const slot = s.slots.map((_, i) => (after + 1 + i) % s.slots.length).find((i) => s.slots[i] === null)!;
-    const t: Stuck = { ...head!, id: s.played++, left: head!.share };
-    s.lanes[lane] = rest;
-    s.slots[slot] = t;
-    seat.set(t.id, slot);
-    events.push({ type: 'join', who: t.id, lane, slot, kind: t.kind, share: t.share, cell, by });
-    return t;
-  };
-
-  // One talisman burns at a time: the longest-waiting one that can move, else a lane head called by a glowing tag, until there is neither.
-  for (let chain = 1; ; chain++) {
-    let t = waiting().find((w) => reaches(s, w.kind));
-    let cell: number | undefined;
-    let start: number | null = null;
-    if (t) {
-      const { kind } = t;
-      // What uncovered its colour first decides who lit it. Only a talisman that was itself on fire passes its own shape on.
-      cell = [...opened.keys()].find((c) => s.tags[c] === kind);
-    } else {
-      const call = called();
-      if (!call) break;
-      t = join(call.lane, call.cell);
-      cell = start = call.cell;
-    }
-    const by = cell === undefined ? null : opened.get(cell)!;
-    const from = by === null ? undefined : lit.get(by);
-    const shapes: Kind[] = from === undefined || from === t.kind ? [t.kind] : [t.kind, from];
-    events.push({ type: 'ignite', who: t.id, chain, shapes, by: from === undefined ? null : by });
-    lit.set(t.id, t.kind);
-    run(t, chain, shapes, start);
-    sweep();
-    if (s.slots.includes(t)) events.push({ type: 'wait', who: t.id });
-  }
-
-  // A talisman nobody needs any more never costs a tap.
-  s.lanes = s.lanes.map((units, i) => {
-    let rest = units;
-    while (rest[0] && !s.tags.includes(rest[0].kind)) {
-      events.push({ type: 'discard', lane: i, kind: rest[0].kind, share: rest[0].share });
-      rest = rest.slice(1);
-    }
-    return rest;
   });
+  return best;
+}
 
-  const lose = (why: Loss): void => {
-    s.status = 'lost';
-    events.push({ type: 'lose', why });
-  };
-  if (!s.tags.some((_, c) => isTag(c))) {
+/** Whose fire the talismans of a line burn with, link by link. */
+export const shapesOf = (kinds: readonly Kind[]): Kind[][] => kinds.map((k, i) => (i === 0 ? [] : kinds[i - 1] === k ? [k] : [k, kinds[i - 1]!]));
+
+function light(before: GameState, room: number, ids: readonly number[]): StepResult {
+  const refuse = (error: StepResult['error']): StepResult => ({ state: before, events: [], error });
+  if (before.status !== 'playing') return refuse('over');
+  const line = ids.map((id) => before.tray.find((t) => t.id === id));
+  if (!ids.length || ids.length > LINE || new Set(ids).size !== ids.length || line.some((t) => !t)) return refuse('line');
+  if (!reaches(before, room, line[0]!.kind)) return refuse('cold');
+
+  const s: GameState = { ...before, tags: [...before.tags] };
+  const rooms = roomsOf(s.def);
+  const shapes = shapesOf(line.map((t) => t!.kind));
+  const events: GameEvent[] = [];
+  const lit: Lit = { room, ids: [...ids], links: [], broke: null };
+
+  for (const [i, t] of (line as Talisman[]).entries()) {
+    let cell = nextTag(s, room, t.kind, null);
+    if (cell === null) {
+      lit.broke = t.kind;
+      events.push({ type: 'break', who: t.id, link: i, kind: t.kind, cell: nearestBuried(s, room, t.kind), back: ids.slice(i) });
+      break;
+    }
+    const link: Link = { ...t, shapes: shapes[i]!, peeled: 0, burned: 0 };
+    events.push({ type: 'link', who: t.id, link: i, kind: t.kind, shapes: link.shapes });
+    while (cell !== null && link.peeled < t.share) {
+      s.tags[cell] = null;
+      link.peeled++;
+      events.push({ type: 'hit', who: t.id, cell, left: t.share - link.peeled, link: i });
+      for (const n of burnCells(cell, link.shapes, s.cols, s.tags.length))
+        if (rooms[n] === room && isTag(s.tags[n])) {
+          s.tags[n] = null;
+          link.burned++;
+          events.push({ type: 'burn', who: t.id, cell: n, from: cell, link: i });
+        }
+      cell = nextTag(s, room, t.kind, cell);
+    }
+    lit.links.push(link);
+    events.push({ type: 'leave', who: t.id, spare: t.share - link.peeled });
+  }
+  const spent = new Set(lit.links.map((l) => l.id));
+  s.tray = before.tray.filter((t) => !spent.has(t.id));
+  s.lines = [...before.lines, lit];
+  if (!s.tags.some(isTag)) {
     s.status = 'won';
     events.push({ type: 'win' });
-  } else if (s.slots.every((t) => t !== null)) lose('full');
-  else if (s.lanes.every((l) => !l.length)) lose('out');
+  } else if (!s.tray.some((t) => s.tags.some((k, c) => k === t.kind && isExposed(s, c)))) {
+    s.status = 'lost';
+    events.push({ type: 'lose' });
+  }
   return { state: s, events };
 }
 
-/** Why a lost game was lost. */
-export const lossOf = (s: GameState): Loss => (s.slots.every((t) => t !== null) ? 'full' : 'out');
-
-export function replay(start: GameState, taps: readonly number[]): GameState {
-  return taps.reduce((s, lane) => tap(s, lane).state, start);
+/** Lights lines one after the other from the start of a level. */
+export function replay(start: GameState, lines: readonly { room: number; ids: readonly number[] }[]): GameState {
+  return lines.reduce((s, l) => light(s, l.room, l.ids).state, start);
 }
 
-function rewind(state: GameState): StepResult {
-  if (state.status !== 'lost' || state.rewound) return { state, events: [], error: 'no-rewind' };
-  const start = createGame(state.def, { slots: state.slots.length, rewound: true, gift: state.gift });
-  const taps = state.taps.slice(0, -REWIND);
-  return { state: replay(start, taps), events: [{ type: 'rewind', taps: state.taps.length - taps.length }] };
+function undo(state: GameState): StepResult {
+  if (state.status === 'won' || !state.lines.length || !state.undos) return { state, events: [], error: 'no-undo' };
+  const back = replay(createGame(state.def, { gift: state.gift }), state.lines.slice(0, -1));
+  return { state: { ...back, undos: state.undos - 1 }, events: [{ type: 'undo' }] };
 }
 
 /** The only way to change a game. The result depends on the state and the action alone. */
-export const step = (state: GameState, action: Action): StepResult =>
-  action.type === 'tap' ? tap(state, action.lane) : rewind(state);
+export const step = (state: GameState, action: Action): StepResult => (action.type === 'light' ? light(state, action.room, action.ids) : undo(state));

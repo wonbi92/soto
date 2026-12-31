@@ -4,8 +4,8 @@ import { h } from './dom';
 import { FLAME, KIND_ICONS, pictogram } from './icons';
 import { S } from './strings';
 
-/** One talisman that caught fire: whose fire it burns with, and who lit it. */
-export interface Fire { who: number; by: number | null; kind: Kind; shapes: Kind[]; lighter: Kind | null }
+/** One talisman on fire: whose fire it burns with, and the luck of the one to its left. */
+export interface Fire { kind: Kind; shapes: Kind[]; lighter: Kind }
 
 export const luck = (kind: Kind): HTMLElement => h('i.luck', { 'data-kind': kind, svg: KIND_ICONS[kind] });
 
@@ -51,7 +51,7 @@ export class Strip {
       return;
     }
     const pic = (kinds: Kind[]) => h('span.pic', { svg: pictogram(kinds) });
-    const line = this.show('wake.pair', [pic([fire.lighter!]), h('em', null, '+'), pic([fire.kind]), h('em', null, '='), pic(fire.shapes), h('b', null, pairName(fire.shapes)), ...(fresh ? [h('small.fresh', null, S.fresh)] : [])]);
+    const line = this.show('wake.pair', [pic([fire.lighter]), h('em', null, '+'), pic([fire.kind]), h('em', null, '='), pic(fire.shapes), h('b', null, pairName(fire.shapes)), ...(fresh ? [h('small.fresh', null, S.fresh)] : [])]);
     this.beat();
     line.firstElementChild!.parentElement!.animate([{ opacity: 0.4 }, { opacity: 1 }], { duration: 90 });
   }
@@ -60,22 +60,28 @@ export class Strip {
     this.el.querySelector('.links')?.animate([{ transform: 'scale(1.35)' }, { transform: 'none' }], { duration: 220, easing: 'ease-out' });
   }
 
-  /** The chain in order, how many tags burned, and below it the names of the pairs in it. */
-  recap(fires: readonly Fire[], burnt: number): void {
+  /** The line in order, how many tags burned, and below it the names of the pairs in it. */
+  recap(kinds: readonly Kind[], fires: readonly Fire[], burnt: number): void {
     this.links = 0;
-    const row: Node[] = fires.length > 1 ? [h('strong', null, S.chain(fires.length))] : [];
-    fires.forEach((f, i) => {
+    const row: Node[] = kinds.length > 1 ? [h('strong', null, S.chain(kinds.length))] : [];
+    kinds.forEach((k, i) => {
       if (i) row.push(h('em', null, '›'));
-      row.push(luck(f.kind));
+      row.push(luck(k));
     });
-    row.push(h('span.count', null, h('i', { svg: FLAME }), S.count(burnt)));
+    if (fires.length) row.push(h('span.count', null, h('i', { svg: FLAME }), S.count(burnt)));
     const names = [...new Set(fires.filter((f) => f.shapes.length > 1).map((f) => pairName(f.shapes)))];
     this.show('recap', [h('div', null, ...row), ...(names.length ? [h('div.names', null, names.join(' · '))] : [])]);
     clearTimeout(this.quiet);
-    this.quiet = window.setTimeout(() => this.rest(), fires.length > 3 ? 4200 : 2600);
+    this.quiet = window.setTimeout(() => this.rest(), fires.length > 1 ? 4200 : 2600);
   }
-  /** The next tap puts the recap away. */
+  /** Why a line stopped or cannot start. Stays until something else happens. */
+  say(kind: Kind | null, text: string): void {
+    clearTimeout(this.quiet);
+    this.links = 0;
+    this.show('say', [...(kind === null ? [] : [luck(kind)]), h('b', null, text)]);
+  }
+  /** The next tap puts away whatever was said. */
   clear(): void {
-    if (this.el.querySelector('.recap')) this.rest();
+    if (this.el.querySelector('.recap, .say')) this.rest();
   }
 }

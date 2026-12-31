@@ -1,138 +1,148 @@
-/** Ways of playing, from careless to thorough. They run on scripts/fast.ts, which plays by the same rules as the game. */
-import { createGame, type LevelDef } from '../src/core';
-import { Board, type Join, type Pos } from './fast';
+/** Players that try a level, and what they tell about it. */
+import type { Talisman } from '../src/core';
+import { act, did, reach, type Board, type Room } from './fast';
 
-export type Rng = (n: number) => number;
-type Pick = (b: Board, p: Pos, moves: number[], rng: Rng) => number;
-export interface Play { won: boolean; full: boolean; taps: number; fires: number; pairs: number; burnt: number; peak: number; order: number[]; end: Pos }
+type Pick = (n: number) => number;
+export interface Play { won: boolean; lines: { room: number; line: Talisman[]; burned: number }[]; left: number }
+interface Game { board: Board; tags: Int8Array[]; tray: Talisman[] }
+type Chooser = (g: Game, rooms: number[], pick: Pick) => { room: number; line: Talisman[] };
 
-export const board = (def: LevelDef, join?: Join): Board => new Board(def, createGame(def), join);
+const clear = (tags: Int8Array): boolean => tags.every((t) => t < 0);
 
-export function play(b: Board, pick: Pick, rng: Rng, from = b.start, until: (p: Pos) => boolean = () => false): Play {
-  let p = from;
-  const order: number[] = [];
-  let peak = 0;
-  while (!p.status && !until(p)) {
-    const lane = pick(b, p, b.moves(p), rng);
-    order.push(lane);
-    p = b.tap(p, lane);
-    peak = Math.max(peak, p.held.length);
-  }
-  return { won: p.status === 1, full: p.status === -1 && p.held.length > 3, taps: order.length, fires: p.fires, pairs: p.pairs, burnt: p.burnt, peak, order, end: p };
-}
-
-export const random: Pick = (_, __, moves, rng) => moves[rng(moves.length)]!;
-
-/** "Just keeps sending": never parks a buried colour while any head has something to do. */
-export const sender: Pick = (b, p, moves, rng) => {
-  const go = moves.filter((l) => b.reaches(p, b.head(p, l)!.kind));
-  return (go.length ? go : moves)[rng((go.length || moves.length))]!;
-};
-
-/**
- * Somebody who does not work anything out: sees which heads have something to do, and never asks what a tap would lead to.
- * Sends one of those, now the one with the most open tags, now any. With fewer than two waiting, `park` is the chance of holding
- * a buried colour instead. A third is only parked when nothing else can move.
- */
-export const casual = (park: number): Pick => (b, p, moves, rng) => {
-  const kind = (l: number) => b.head(p, l)!.kind;
-  const open = moves.filter((l) => b.reaches(p, kind(l)));
-  const buried = moves.filter((l) => !open.includes(l));
-  if (!open.length || (buried.length && p.held.length < 2 && rng(100) < park * 100)) return buried[rng(buried.length)]!;
-  if (rng(2)) return open[rng(open.length)]!;
-  return open.reduce((a, l) => (b.open(p, kind(l)) > b.open(p, kind(a)) ? l : a));
-};
-/** From hardly ever parking to parking most of the time. The middle one is what levels are tuned to. */
-export const CASUAL = { shy: 0.15, middle: 0.35, eager: 0.65 } as const;
-
-/**
- * Somebody who works it out, much better than a person can: parks at most two, reads the lanes `depth` taps ahead of the one at hand, wants fire where talismans are short.
- * `wobble` is how far a judgement may be off, so that repeated plays differ.
- */
-export const owner = (depth: number, wobble = 4): Pick => (b, p, moves, rng) => {
-  const value = (q: Pos, d: number): number => {
-    if (q.status === 1) return 1000;
-    if (q.status === -1) return -1000;
-    const crowd = q.held.length > 2 ? 400 * (q.held.length - 2) : 0;
-    if (d === 0) return -b.short(q) * 4 - q.left * 0.4 - crowd;
-    let best = -Infinity;
-    for (const l of b.moves(q)) best = Math.max(best, value(b.tap(q, l), d - 1));
-    return best - crowd;
-  };
-  let best = -Infinity;
-  let pick = moves[0]!;
-  for (const l of moves) {
-    const v = value(b.tap(p, l), depth) + rng(wobble * 10 + 1) / 10;
-    if (v > best) {
-      best = v;
-      pick = l;
+export function play(board: Board, choose: Chooser, pick: Pick): Play {
+  const g: Game = { board, tags: board.rooms.map((r) => r.start.slice()), tray: [...board.tray] };
+  const lines: Play['lines'] = [];
+  for (;;) {
+    const rooms = board.rooms.flatMap((r, i) => (g.tray.some((t) => reach(r, g.tags[i]!, t.kind)) ? [i] : []));
+    if (!rooms.length) break;
+    const { room, line } = choose(g, rooms, pick);
+    let left = -1;
+    let burned = 0;
+    for (const t of line) {
+      act(board.rooms[room]!, g.tags[room]!, t.kind, t.share, left);
+      burned += did.burned;
+      left = t.kind;
     }
+    g.tray = g.tray.filter((t) => !line.includes(t));
+    lines.push({ room, line, burned });
   }
-  return pick;
-};
-
-/**
- * Answers whether a position can still be won, and remembers. The houses are too big to look through every order, so it first plays on
- * casually forty times, then searches a while. A win is a proof; `false` after `cut` rose is only a strong suspicion.
- */
-export function winnable(b: Board, limit = 4000): { can: (p: Pos) => boolean; cut: number } {
-  const memo = new Map<string, boolean>();
-  const search = (start: Pos): boolean => {
-    const seen = new Set<string>();
-    const go = (p: Pos): boolean => {
-      if (p.status) return p.status === 1;
-      const key = b.key(p);
-      const known = memo.get(key);
-      if (known !== undefined) return known;
-      if (seen.has(key) || seen.size > limit) return false;
-      seen.add(key);
-      const next = b.moves(p).map((l) => b.tap(p, l)).sort((x, y) => b.short(x) - b.short(y) || x.held.length - y.held.length);
-      return next.some(go);
-    };
-    const won = go(start);
-    if (!won && seen.size > limit) result.cut++;
-    return won;
-  };
-  const result = {
-    cut: 0,
-    can(p: Pos): boolean {
-      if (p.status) return p.status === 1;
-      const key = b.key(p);
-      let won = memo.get(key);
-      if (won === undefined) {
-        won = false;
-        for (let i = 0; i < 40 && !won; i++) {
-          let state = i + 1;
-          const rng: Rng = (n) => (state = (state * 48271) % 2147483647) % n;
-          won = play(b, casual(i % 2 ? CASUAL.eager : CASUAL.middle), rng, p).won;
-        }
-        won ||= search(p);
-        memo.set(key, won);
-      }
-      return won;
-    },
-  };
-  return result;
+  return { won: g.tags.every(clear), lines, left: g.tags.reduce((n, t) => n + t.filter((k) => k >= 0).length, 0) };
 }
 
-/** Whether every order of taps wins, and the fewest fires on the way. */
-export function anyOrder(b: Board, limit = 400_000): { losable: boolean; minFires: number } {
-  const memo = new Map<string, number>();
-  let losable = false;
-  const go = (p: Pos): number => {
-    if (p.status === -1) losable = true;
-    if (p.status) return 0;
-    const key = b.key(p);
-    const known = memo.get(key);
-    if (known !== undefined) return known;
-    if (memo.size > limit) throw new Error('too many states');
-    const best = Math.min(...b.moves(p).map((l) => {
-      const q = b.tap(p, l);
-      return q.fires - p.fires + go(q);
-    }));
-    memo.set(key, best);
-    return best;
+/** A line of up to `size`, each talisman drawn from those that would find something to take off at their turn. */
+function grow(g: Game, room: number, size: number, pick: Pick, fits: (line: Talisman[], t: Talisman) => boolean = () => true): Talisman[] {
+  const r: Room = g.board.rooms[room]!;
+  const tags = g.tags[room]!.slice();
+  const line: Talisman[] = [];
+  while (line.length < size) {
+    const some = g.tray.filter((t) => !line.includes(t) && fits(line, t) && reach(r, tags, t.kind));
+    if (!some.length) break;
+    const t = some[pick(some.length)]!;
+    act(r, tags, t.kind, t.share, line.length ? line.at(-1)!.kind : -1);
+    line.push(t);
+  }
+  return line;
+}
+
+/** Any room, any length, any talismans that do something. */
+export const random: Chooser = (g, rooms, pick) => {
+  const room = rooms[pick(rooms.length)]!;
+  return { room, line: grow(g, room, 1 + pick(4), pick) };
+};
+/** Bot A: as long as it goes, whatever the colours. */
+export const longest: Chooser = (g, rooms, pick) => {
+  const room = rooms[pick(rooms.length)]!;
+  return { room, line: grow(g, room, 4, pick) };
+};
+/** Never mixes: one, or two of the same colour. */
+export const plain: Chooser = (g, rooms, pick) => {
+  const room = rooms[pick(rooms.length)]!;
+  return { room, line: grow(g, room, 1 + pick(2), pick, (line, t) => !line[0] || line[0].kind === t.kind) };
+};
+
+/** Every different line that can be lit whole in a room, with the tags it burns and peels. */
+export function every(g: Game, room: number, size: number, see: (line: Talisman[], burned: number, peeled: number) => void, same = false): void {
+  const r = g.board.rooms[room]!;
+  const grown = (tags: Int8Array, line: Talisman[], burned: number, peeled: number): void => {
+    const tried = new Set<number>();
+    for (const t of g.tray) {
+      if (line.includes(t) || tried.has(t.kind * 100 + t.share) || (same && line.length && line[0]!.kind !== t.kind)) continue;
+      tried.add(t.kind * 100 + t.share);
+      const after = tags.slice();
+      if (!act(r, after, t.kind, t.share, line.length ? line.at(-1)!.kind : -1)) continue;
+      const next = [...line, t];
+      const b = burned + did.burned;
+      const p = peeled + did.peeled;
+      see(next, b, p);
+      if (next.length < size) grown(after, next, b, p);
+    }
   };
-  const minFires = go(b.start);
-  return { losable, minFires };
+  grown(g.tags[room]!, [], 0, 0);
+}
+const best = (size: number, same: boolean, score: (line: Talisman[], burned: number, peeled: number) => number): Chooser => (g, rooms, pick) => {
+  const room = rooms[pick(rooms.length)]!;
+  let top = -Infinity;
+  let lines: Talisman[][] = [];
+  every(g, room, size, (line, burned, peeled) => {
+    const s = score(line, burned, peeled);
+    if (s > top) {
+      top = s;
+      lines = [];
+    }
+    if (s === top) lines.push(line);
+  }, same);
+  return { room, line: lines[pick(lines.length)]! };
+};
+/** Bot B: of all lines, the one that burns most in the room. */
+export const burner = best(4, false, (_, burned) => burned);
+/** The same, but never mixing. */
+export const plainBurner = best(2, true, (_, burned) => burned);
+/** The best line of two, always. */
+export const pairs = best(2, false, (_, burned) => burned);
+
+/** What the pairs that can be lit whole in a fresh room burn: best, middle, worst, and what the best is. */
+export function spread(board: Board, room: number): { best: number; median: number; worst: number; line: Talisman[] } {
+  const g: Game = { board, tags: board.rooms.map((r) => r.start), tray: board.tray };
+  const all: { burned: number; line: Talisman[] }[] = [];
+  every(g, room, 2, (line, burned) => line.length === 2 && all.push({ burned, line }));
+  all.sort((a, b) => b.burned - a.burned);
+  if (!all.length) return { best: 0, median: 0, worst: 0, line: [] };
+  return { best: all[0]!.burned, median: all[Math.floor(all.length / 2)]!.burned, worst: all.at(-1)!.burned, line: all[0]!.line };
+}
+
+/** A plan as a set: which lines in which room. The order of lines within a room stays, the order of the rooms does not. */
+export const planKey = (p: Play): string =>
+  [...p.lines.map((l) => l.room).filter((r, i, a) => a.indexOf(r) === i)].sort((a, b) => a - b)
+    .map((r) => `${r}=${p.lines.filter((l) => l.room === r).map((l) => l.line.map((t) => `${t.kind}${t.share}`).join('')).join('/')}`).join(' ');
+
+/** Whether any way of playing at all can lose the level: every line that can be lit, tried once per situation. Null when there are too many situations. */
+export function losable(board: Board, most = 400_000): boolean | null {
+  const seen = new Set<string>();
+  const kinds = [...new Set(board.tray.map((t) => t.kind * 100 + t.share))];
+  let many = false;
+  /** `on` is the room of the line being laid, `n` how long it is, `left` its last colour. */
+  const lost = (tags: Int8Array[], tray: number[], on: number, n: number, left: number): boolean => {
+    const key = `${tags.map((t) => t.join('')).join('|')} ${tray} ${on} ${n} ${left}`;
+    if (seen.has(key)) return false;
+    if (seen.size > most) return !(many = true);
+    seen.add(key);
+    let moved = false;
+    for (const [i, count] of tray.entries()) {
+      if (!count) continue;
+      const kind = Math.floor(kinds[i]! / 100);
+      const rest = tray.map((x, k) => (k === i ? x - 1 : x));
+      for (const [r, room] of board.rooms.entries()) {
+        if (!reach(room, tags[r]!, kind)) continue;
+        moved = true;
+        for (const fire of r === on && n < 4 && left >= 0 ? [false, true] : [false]) {
+          const after = tags.map((t, k) => (k === r ? t.slice() : t));
+          act(room, after[r]!, kind, kinds[i]! % 100, fire ? left : -1);
+          if (lost(after, rest, r, fire ? n + 1 : 1, kind)) return true;
+        }
+      }
+    }
+    return !moved && !tags.every(clear);
+  };
+  const found = lost(board.rooms.map((r) => r.start), kinds.map((k) => board.tray.filter((t) => t.kind * 100 + t.share === k).length), -1, 0, -1);
+  return found || (many ? null : false);
 }

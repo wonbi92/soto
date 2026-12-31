@@ -1,121 +1,235 @@
 import './style.css';
-import { LEVELS, PAIR_NAMES, STRONG } from '../content';
-import { createGame, lossOf, replay, saved, SLOTS, step, toBurn, type GameEvent, type GameState, type Kind } from '../core';
+import { FIRST_LINE, LEVELS, PAIR_NAMES, pairName } from '../content';
+import { burned, createGame, explain, firstRoom, LINE, peeled, reaches, replay, roomCount, roomsOf, shapesOf, standing, step, toBurn, weakestLine, type GameState, type Kind, type Lit } from '../core';
 import { Sound } from './audio';
 import { button, h } from './dom';
 import { Fx } from './fx';
-import { FLAME, GEAR, HAND, KITE, MAGPIE, MUTED, pictogram, RESTART, SPEAKER } from './icons';
-import { Lanes } from './lanes';
-import { Stage } from './stage';
+import { BACK, FLAME, GEAR, HAND, KITE, LOG, MAGPIE, pictogram, RESTART } from './icons';
+import { Stage, type Laid } from './stage';
 import { fresh, loadSave, writeSave } from './store';
 import { S } from './strings';
 import { luck } from './strip';
+import { hand, Tray } from './tray';
 
-/** Losses on one level after which the magpie helps: with a slot when they were full, with a talisman when those ran out. */
+/** Losses on one level after which the magpie brings a talisman. */
 const HELP = 3;
+/** Every level lights this many of the twelve lights of the house. */
+const LIGHTS = 12 / LEVELS.length;
+/** The first level where talismans alone are not enough. */
+const FIRST_GOAL = 3;
 
 const root = document.getElementById('app')!;
 const sound = new Sound();
 const fx = new Fx();
-const lanes = new Lanes(tap);
-const stage = new Stage(root, fx, sound, { at: (l) => lanes.at(l), take: (l) => lanes.take(l), release: (l, paper, still) => lanes.release(l, paper, still) }, showGoal);
+const tray = new Tray(lay);
+const stage = new Stage(root, fx, sound, takeBack, showGoal);
 const panel = h('div.panel', { hidden: true });
 const sheet = h('div.sheet', { hidden: true });
 const hud = h('header.hud');
 const banner = h('div.banner', { hidden: true });
-/** The first level where talismans alone are not enough. */
-const FIRST_GOAL = 4;
 /** Said once, right under the goal. */
 const note = h('p.note', { hidden: true });
 const skip = h('div.skip', { hidden: true }, h('span', { svg: HAND }), S.skip);
 const kite = h('div.kite', { svg: KITE, hidden: true });
-const controls = h('div.controls', null, lanes.el, panel);
-root.append(h('div.world', null, hud, stage.scene, stage.strip.el, stage.gate, controls), stage.flash, kite, fx.el, note, skip, banner, sheet);
+const lamp = button('light', null, light);
+const undo = button('tool.undo', null, takeBackLine);
+const log = button('tool.log', null, openLog, { 'aria-label': S.log });
+stage.gate.append(lamp);
+const lower = h('div.lower', null, h('div.band', null, undo, stage.strip.el, log), stage.gate, tray.el, panel);
+root.append(h('div.world', null, hud, stage.scene, lower), stage.flash, kite, fx.el, note, skip, banner, sheet);
 
 let save = loadSave();
 let state: GameState;
-/** Ignitions of this attempt, for the line after a win. */
-let fires = { n: 0, best: 0 };
+/** The line on the gate, and the room it is for. */
+let line: number[] = [];
+let room = 0;
+/** What the player did while a line was still burning: it is hurried along, and this follows. */
+let waiting: (() => void)[] = [];
 sound.muted = !save.sound;
 
-const help = () => ((save.losses[save.level] ?? 0) >= HELP ? save.why[save.level] : undefined);
+const many = (): boolean => roomCount(state.def) > 1;
+const all = () => createGame(state.def, { gift: state.gift }).tray;
+const helped = (): boolean => (save.losses[save.level] ?? 0) >= HELP;
 const lights = (): number => Math.max(0, ...save.cleared);
 const store = (): void => {
-  save.taps = state.taps;
-  save.slots = state.slots.length;
+  save.lines = state.lines.map(({ room, ids }) => ({ room, ids }));
+  save.undos = state.undos;
   save.gift = state.gift;
-  if (state.rewound && state.status !== 'won') save.rewound[save.level] = true;
   writeSave(save);
 };
 
 /** Opens a level from the start, or goes on with the one that was saved. */
 function open(level: number, resume = false): void {
   save.level = level;
-  const { taps, slots, gift } = save;
-  const start = createGame(LEVELS[level - 1]!, { rewound: save.rewound[level] ?? false, ...(resume ? { slots, gift } : { slots: help() === 'full' ? SLOTS + 1 : SLOTS, gift: help() === 'out' }) });
-  state = resume ? replay(start, taps) : start;
-  fires = { n: 0, best: 0 };
+  const start = createGame(LEVELS[level - 1]!, { gift: resume ? save.gift : helped() });
+  state = resume ? { ...replay(start, save.lines), undos: save.undos } : start;
   store();
-  panel.hidden = true;
-  sheet.hidden = true;
-  kite.hidden = true;
-  controls.classList.remove('covered');
-  skip.hidden = true;
-  note.hidden = save.told.goal === true || state.taps.length > 0 || level !== FIRST_GOAL;
+  sheet.hidden = kite.hidden = skip.hidden = true;
+  note.hidden = save.told.goal === true || state.lines.length > 0 || level !== FIRST_GOAL;
   // The house makes room for it, and stays where it is once the line has gone.
   stage.scene.classList.toggle('noted', !note.hidden);
-  show(!state.taps.length);
   note.textContent = S.goalNote;
-  if (!state.taps.length && state.gift) announce(S.brought, null);
-  else if (!state.taps.length && STRONG.has(level)) announce(S.strong, S.strongNote);
+  show(!state.lines.length);
+  if (!state.lines.length && state.gift) announce(S.brought);
   if (state.status === 'lost') lost(false);
 }
 
-function show(enter: boolean): void {
+/** Puts the whole state on the page, at rest. */
+function show(enter: boolean, onGate: number[] = [], at = firstRoom(state)): void {
+  waiting = [];
+  line = onGate;
+  room = at;
+  panel.hidden = true;
+  lower.classList.remove('covered', 'told');
   drawHud();
-  lanes.show(state, state.def.id === 1 && !state.taps.length && !save.cleared.includes(1) ? 0 : null);
-  stage.show(state, Math.min(lights(), state.def.id <= lights() ? state.def.id - 1 : 12), enter);
+  stage.show(state, Math.min(lights(), state.def.id - 1) * LIGHTS, enter);
+  draw();
 }
 
-function announce(title: string, note: string | null): void {
-  banner.replaceChildren(h(note ? 'b' : 'b.long', null, title), note ? h('span', null, note) : '');
+const kindOf = (id: number): Kind => all().find((t) => t.id === id)!.kind;
+/** The next step of the very first line, for the hand to point at. */
+function guide(): number | 'light' | null {
+  if (state.def.id !== 1 || state.lines.length || save.cleared.includes(1)) return null;
+  return line.every((id, i) => id === FIRST_LINE[i]) ? (FIRST_LINE[line.length] ?? 'light') : cold() ? null : 'light';
+}
+/** Why the line cannot be lit; null when it can. */
+const cold = (): string | null => {
+  if (!line.length) return S.empty;
+  const kind = kindOf(line[0]!);
+  if (reaches(state, room, kind)) return null;
+  return state.tags.some((t, c) => t === kind && roomsOf(state.def)[c] === room) ? S.buried(kind) : S.noneHere(kind);
+};
+
+/** Everything the player composes: the tray, the line on the gate, the room, the light. `from` is where the newest talisman lay. */
+function draw(from: DOMRect | null = null, keep = false): void {
+  const step = guide();
+  const kinds = line.map(kindOf);
+  const shapes = shapesOf(kinds);
+  const cards: Laid[] = line.map((id, i) => {
+    const pair = shapes[i]!.length > 1;
+    const known = pair && save.seen[[...shapes[i]!].sort().join('')];
+    return { ...all().find((t) => t.id === id)!, shapes: shapes[i]!, label: !i ? S.first : !pair ? S.kinds[kinds[i]!]! : known ? pairName(shapes[i]!) : S.fresh };
+  });
+  tray.show(state, all(), line, typeof step === 'number' ? step : null);
+  stage.select(room);
+  stage.lay(cards, from);
+  const why = cold();
+  lamp.replaceChildren(h('i', { svg: FLAME }), h('span', null, S.light), ...(step === 'light' ? [hand()] : []));
+  lamp.classList.toggle('ready', why === null);
+  lamp.setAttribute('aria-disabled', String(why !== null));
+  if (line.length && why) stage.strip.say(kindOf(line[0]!), why);
+  else if (!keep) stage.strip.clear();
+  undo.replaceChildren(h('i', { svg: BACK }), h('b', null, state.undos));
+  undo.disabled = !state.undos || !state.lines.length;
+  undo.setAttribute('aria-label', S.undo(state.undos));
+  log.replaceChildren(h('i', { svg: LOG }), h('b', null, state.lines.length));
+}
+
+function announce(title: string): void {
+  banner.replaceChildren(h('b', null, title));
   banner.hidden = false;
   banner.animate([{ opacity: 0, transform: 'scale(1.5)' }, { opacity: 1, transform: 'none', offset: 0.12 }, { opacity: 1, transform: 'none', offset: 0.82 }, { opacity: 0, transform: 'none' }], { duration: 1700 }).onfinish = () => (banner.hidden = true);
 }
 
-function tap(lane: number, from: DOMRect): void {
+/** Now, or as soon as the line that is burning has been hurried to its end. */
+function soon(act: () => void): void {
   sound.unlock();
-  // The one tapped is about to be called by the fire anyway: no need to wait for it.
-  if (lanes.pending(lane) || state.status !== 'playing') return stage.hurry();
-  const result = step(state, { type: 'tap', lane });
-  if (result.error) return;
-  state = result.state;
-  if (!note.hidden) {
-    note.hidden = true;
-    save.told.goal = true;
-  }
-  const lit = result.events.filter((e) => e.type === 'ignite').length;
-  fires = { n: fires.n + lit, best: Math.max(fires.best, lit) };
-  if (state.status === 'won') {
-    // Settled now, not when the last tag has landed: closing the page mid-animation loses nothing.
-    if (!save.cleared.includes(state.def.id)) save.cleared.push(state.def.id);
-    delete save.losses[save.level];
-    delete save.why[save.level];
-    delete save.rewound[save.level];
-    save.best[save.level] = Math.max(save.best[save.level] ?? 0, saved(state));
-    if (state.def.id === LEVELS.length) save.card = true;
-  } else if (state.status === 'lost') {
-    save.losses[save.level] = (save.losses[save.level] ?? 0) + 1;
-    save.why[save.level] = lossOf(state);
-  }
-  const chain = lanes.pending() || result.events.some((e) => e.type === 'join');
-  lanes.tap(state, lane, chain);
-  if (lit && !save.told.skip) {
-    save.told.skip = true;
-    hintSkip();
-  }
-  play(result.events, from, chain);
-  store();
+  if (!stage.busy) return act();
+  waiting.push(act);
+  stage.hurry();
+}
+
+function lay(id: number): void {
+  const from = tray.at(id);
+  soon(() => {
+    if (state.status !== 'playing' || line.includes(id) || !state.tray.some((t) => t.id === id)) return;
+    if (line.length === LINE) {
+      stage.strip.say(null, S.fullLine);
+      sound.smoulder();
+      return;
+    }
+    line = [...line, id];
+    sound.tap();
+    stage.point([]);
+    hideNote();
+    draw(from);
+  });
+}
+function takeBack(id: number): void {
+  soon(() => {
+    line = line.filter((x) => x !== id);
+    sound.tap();
+    draw();
+  });
+}
+function choose(at: number): void {
+  if (at === room || !standing(state, at) || state.status !== 'playing') return;
+  room = at;
+  sound.tap();
+  stage.point([]);
+  draw();
+}
+function hideNote(): void {
+  if (note.hidden) return;
+  note.hidden = true;
+  save.told.goal = true;
+}
+
+function light(): void {
+  soon(() => {
+    if (state.status !== 'playing') return;
+    const why = cold();
+    if (why) {
+      stage.strip.say(line.length ? kindOf(line[0]!) : null, why);
+      sound.smoulder();
+      return;
+    }
+    const result = step(state, { type: 'light', room, ids: line });
+    state = result.state;
+    lamp.classList.remove('ready');
+    lamp.querySelector('.hint')?.remove();
+    const id = state.def.id;
+    if (state.status === 'won') {
+      // Settled now, not when the last tag has landed: closing the page mid-animation loses nothing.
+      if (!save.cleared.includes(id)) save.cleared.push(id);
+      delete save.losses[id];
+      save.best[id] = Math.max(save.best[id] ?? 0, state.tray.length);
+    } else if (state.status === 'lost') save.losses[id] = (save.losses[id] ?? 0) + 1;
+    if (line.length > 1 && !save.told.skip) {
+      save.told.skip = true;
+      hintSkip();
+    }
+    const of = state;
+    stage.play(state, result.events, sight, () => {
+      if (of !== state) return;
+      line = [];
+      if (!standing(state, room)) room = firstRoom(state);
+      // What the strip says about the line stays there until the next touch.
+      draw(null, true);
+      if (state.status === 'lost') lost(true);
+      else if (state.status === 'won') {
+        stage.win(LIGHTS);
+        setTimeout(id === LEVELS.length ? finale : won, 650, state);
+      }
+      const next = waiting;
+      waiting = [];
+      next.forEach((act) => act());
+    });
+    store();
+  });
+}
+/** The line just undone lies on the gate again, to be changed. */
+function takeBackLine(): void {
+  soon(() => {
+    const last = state.lines.at(-1);
+    const result = step(state, { type: 'undo' });
+    if (!last || result.error) return;
+    state = result.state;
+    store();
+    sound.back();
+    show(false, last.ids, last.room);
+    stage.board.animate([{ filter: 'brightness(1.9) saturate(.3)' }, { filter: 'none' }], { duration: 420 });
+  });
 }
 
 /** While the first chain ever is playing: it need not be sat through. */
@@ -137,70 +251,78 @@ function sight(shapes: Kind[]): number {
   return n;
 }
 
-function play(events: GameEvent[], from: DOMRect, chain: boolean): void {
-  stage.play(state, events, from, chain, sight, (outcome) => {
-    if (outcome === 'lost') lost(true);
-    else {
-      stage.win();
-      setTimeout(state.def.id === LEVELS.length ? finale : won, 650, state);
-    }
-  });
-}
-
 function cover(...children: (HTMLElement | null)[]): void {
   panel.replaceChildren(...children.filter((c) => c !== null));
   panel.hidden = false;
-  controls.classList.add('covered');
+  lower.classList.add('covered');
+}
+
+/** One line of the history: room, talismans in order, pairs by name, what it peeled and burned, what it lost. */
+function row(l: Lit, mark: Kind | null, weak: boolean): HTMLElement {
+  const names = l.links.flatMap((k) => (k.shapes.length > 1 ? [pairName(k.shapes)] : []));
+  return h(
+    `div.lit${mark !== null && l.links.some((k) => k.kind === mark) ? '.marked' : ''}`,
+    { 'aria-label': S.room(l.room, many()) },
+    many() ? h('b.no', null, l.room + 1) : null,
+    h('span.who', null, ...l.links.map((k) => {
+      const spare = k.share - k.peeled;
+      return h(`span.one${k.kind === mark ? '.hot' : ''}`, null, luck(k.kind), spare ? h('em', null, `-${spare}`) : null);
+    })),
+    h('span.names', null, ...(weak ? [h('b.weak', null, S.weakest)] : []), names.join(' · '), l.broke === null ? null : h('span.cut', null, S.broke(l.broke))),
+    h('span.did', null, h('span', { 'aria-label': S.logHead[0] }, h('i', { svg: HAND }), peeled(l)), h('span.hot', { 'aria-label': S.logHead[1] }, h('i', { svg: FLAME }), burned(l))),
+  );
+}
+
+function openLog(): void {
+  const weak = weakestLine(state.lines);
+  page(
+    h('h2', null, S.log),
+    state.lines.length ? h('div.rows', null, ...state.lines.map((l, i) => row(l, null, i === weak))) : h('p', null, S.logEmpty),
+    button('go.small', S.close, () => void (sheet.hidden = true)),
+  );
 }
 
 function won(of: GameState): void {
   if (of !== state) return;
   const n = state.def.id;
-  cover(
-    dots(n),
-    h('h2', null, S.won[n - 1]),
-    fires.n ? h('p.fires', null, h('i', { svg: FLAME }), S.fires(fires.n, fires.best)) : null,
-    save.best[save.level] ? h('p.saved', null, S.saved(saved(state), save.best[save.level]!)) : null,
-    button('go', STRONG.has(n + 1) ? S.nextStrong : S.next, () => open(n + 1)),
-  );
+  cover(dots(n), h('h2', null, S.won[n - 1]!), ...praise(), button('go', S.next, () => open(n + 1)));
+}
+/** The strongest line of the level, and the talismans that were not needed. */
+function praise(): HTMLElement[] {
+  const top = state.lines.reduce((a, b) => (burned(b) > burned(a) ? b : a));
+  const n = state.tray.length;
+  return [
+    ...(burned(top) ? [h('p', null, S.strongest), h('div.rows', null, row(top, null, false))] : []),
+    ...(n ? [h('p.saved', null, S.saved(n, save.best[state.def.id] ?? 0))] : []),
+  ];
 }
 
 const dots = (n: number): HTMLElement => h('div.dots', null, ...LEVELS.map((l) => h(`i${l.id <= n ? '.on' : ''}${l.id === n ? '.new' : ''}`)));
 
+/** What is left, why nothing can take it, and where the talismans for it went. */
 function lost(fanfare: boolean): void {
   if (fanfare) stage.lose();
-  const why = lossOf(state);
-  // What the next try comes with; nothing new to say when it is the help just used.
-  const comes = help() && (why === 'full' ? state.slots.length === SLOTS : !state.gift);
+  const why = explain(state);
+  const total = why.left.reduce((n, l) => n + l.count, 0);
+  stage.strip.clear();
+  stage.point(state.tags.flatMap((t, c) => (t === why.kind ? [c] : [])));
+  const comes = helped() && !state.gift;
+  const retry = button(`go${state.undos ? '.plain' : ''}`, S.retry, () => open(state.def.id));
   cover(
-    h('h2', null, S.lost[why]),
-    h('p', null, why === 'out' ? S.lostOut(toBurn(state)) : state.slots.length > SLOTS ? S.lostNote5 : S.lostNote),
-    comes ? h('p.help', null, h('i', { svg: MAGPIE }), S.magpie[why]) : null,
-    h(
-      'div.both',
-      null,
-      state.rewound ? null : button('go.soft', h('span', null, S.rewind, h('small', null, S.rewindNote)), rewind),
-      button(`go${state.rewound || comes ? '' : '.plain'}`, S.retry, () => open(state.def.id)),
-    ),
+    h('h2', null, S.left(total, why.left.length === 1 ? why.kind : null)),
+    why.left.length > 1 ? h('div.rest', null, ...why.left.map((l) => h(`span${l.kind === why.kind ? '.hot' : ''}`, null, luck(l.kind), h('b', null, l.count)))) : null,
+    h('p.why', null, S.lost(why.kind, why.count, why.rooms, why.spent, many()), ...why.sealed.slice(0, 1).map((x) => ` ${S.sealed(x.kind, x.cards, x.by)}`)),
+    h('div.rows', null, ...state.lines.map((l, i) => row(l, why.kind, i === why.weakest))),
+    comes ? h('p.help', null, h('i', { svg: MAGPIE }), S.magpie) : null,
+    h('div.both', null, state.undos ? button('go', h('span', null, S.undoLong, h('small', null, S.undoNote(state.undos))), takeBackLine) : null, retry),
   );
+  lower.classList.add('told');
+  stage.layout();
+  // The line that lost share of the colour in question, if there is one, is the one to look at.
+  (panel.querySelector('.marked .hot em')?.closest('.lit') ?? panel.querySelector('.marked'))?.scrollIntoView({ block: 'center' });
 }
 
-function rewind(): void {
-  const result = step(state, { type: 'rewind' });
-  if (result.error) return;
-  state = result.state;
-  store();
-  sound.back();
-  panel.hidden = true;
-  controls.classList.remove('covered');
-  show(false);
-  stage.board.animate([{ filter: 'brightness(1.9) saturate(.3)' }, { filter: 'none' }], { duration: 420 });
-}
-
-const card = (): HTMLElement =>
-  h('div.card', null, h('span', { svg: KITE }), h('b', null, S.card));
-
-/** The kite takes the bad luck away; one fixed card is left on the gate. */
+/** The kite takes the bad luck away. */
 function finale(of: GameState): void {
   if (of !== state) return;
   kite.hidden = false;
@@ -209,50 +331,32 @@ function finale(of: GameState): void {
   setTimeout(() => {
     kite.classList.add('cut');
     sound.kite();
-    buzz2();
   }, 1300);
   setTimeout(() => {
     if (of !== state) return;
     kite.hidden = true;
-    stage.slots.replaceChildren();
-    stage.papers.replaceChildren(card());
-    sound.thud();
-    cover(dots(12), h('h2', null, S.finale), h('p', null, S.finaleNote), save.best[save.level] ? h('p.saved', null, S.saved(saved(state), save.best[save.level]!)) : null, button('go', S.pick, openSheet));
+    cover(dots(LEVELS.length), h('h2', null, S.finale), h('p', null, S.finaleNote), ...praise(), button('go', S.pick, openSheet));
   }, 4300);
 }
-const buzz2 = (): void => void navigator.vibrate?.([15, 60, 15, 60, 40]);
 
 const goal = h('div.goal', { hidden: true });
 /** 불로 태울 액: how many tags still have to burn, as seen on screen. */
 function showGoal(left: number): void {
   const had = goal.dataset.left;
+  goal.hidden = toBurn(createGame(state.def, { gift: state.gift })) === 0;
   if (had === String(left)) return;
   goal.dataset.left = String(left);
-  goal.hidden = toBurn(createGame(state.def, { gift: state.gift })) === 0;
   goal.classList.toggle('met', left === 0);
   goal.replaceChildren(h('i', { svg: FLAME }), h('span', null, S.goal), h('b', null, left || '✓'));
-  if (had !== undefined) goal.lastElementChild!.animate([{ transform: 'scale(1.25)' }, { transform: 'none' }], { duration: 180 });
+  // It goes up when a talisman leaves with some of its share unused.
+  const up = had !== undefined && left > Number(had);
+  if (had !== undefined) goal.lastElementChild!.animate([{ transform: `scale(${up ? 1.7 : 1.25})`, color: up ? '#ff6a4a' : '#fff3c4' }, { transform: 'none' }], { duration: up ? 700 : 180 });
 }
 
 function drawHud(): void {
   const id = state.def.id;
   const icon = (svg: string, label: string, act: () => void) => button('icon', h('i', { svg }), act, { 'aria-label': label });
-  hud.replaceChildren(
-    h(`b.level${STRONG.has(id) ? '.strong' : ''}`, null, S.level(id)),
-    h('span.space', null, goal),
-    icon(RESTART, S.restart, () => open(state.def.id)),
-    icon(save.sound ? SPEAKER : MUTED, S.sound, () => setSound(!save.sound)),
-    icon(GEAR, S.settings, openSheet),
-  );
-}
-
-function setSound(on: boolean): void {
-  save.sound = on;
-  sound.muted = !on;
-  sound.unlock();
-  sound.tap();
-  writeSave(save);
-  drawHud();
+  hud.replaceChildren(h('b.level', null, S.level(id)), h('span.space', null, goal), icon(RESTART, S.restart, () => open(id)), icon(GEAR, S.settings, openSheet));
 }
 
 /** 조합 수첩: the ten pairs; the ones not seen yet are only shadows. */
@@ -273,6 +377,11 @@ function book(): HTMLElement[] {
   ];
 }
 
+function page(...children: (HTMLElement | null)[]): void {
+  sheet.replaceChildren(h('div.shade', { onclick: () => (sheet.hidden = true) }), h('div.box', null, ...children));
+  sheet.hidden = false;
+}
+
 function openSheet(): void {
   const reach = Math.min(LEVELS.length, lights() + 1);
   let sure = false;
@@ -285,30 +394,28 @@ function openSheet(): void {
     save = { ...fresh(), sound: save.sound };
     open(1);
   });
-  const close = (): void => void (sheet.hidden = true);
-  sheet.replaceChildren(
-    h('div.shade', { onclick: close }),
-    h(
-      'div.box',
-      null,
-      ...book(),
-      h('h2', null, S.pick),
-      h(
-        'div.levels',
-        null,
-        ...LEVELS.map((l) =>
-          button(`pick${save.cleared.includes(l.id) ? '.done' : ''}${l.id === state.def.id ? '.now' : ''}${STRONG.has(l.id) ? '.hard' : ''}`, l.id, () => open(l.id), { 'data-level': l.id, disabled: l.id > reach }),
-        ),
-      ),
-      save.card ? h('div.kept', null, card(), h('span', null, S.cardNote)) : null,
-      h('div.row', null, wipe, button('go.small', S.close, close)),
-    ),
+  const noise = button('quiet.sound', save.sound ? S.soundOn : S.soundOff, () => {
+    save.sound = !save.sound;
+    sound.muted = !save.sound;
+    sound.unlock();
+    sound.tap();
+    writeSave(save);
+    noise.textContent = save.sound ? S.soundOn : S.soundOff;
+  });
+  page(
+    ...book(),
+    h('h2', null, S.pick),
+    h('div.levels', null, ...LEVELS.map((l) => button(`pick${save.cleared.includes(l.id) ? '.done' : ''}${l.id === state.def.id ? '.now' : ''}`, l.id, () => open(l.id), { 'data-level': l.id, disabled: l.id > reach }))),
+    h('div.row', null, wipe, noise, button('go.small', S.close, () => void (sheet.hidden = true))),
   );
-  sheet.hidden = false;
 }
 
-// Tapping the house hurries a chain along.
-stage.scene.addEventListener('pointerdown', () => stage.hurry());
+// Tapping the house hurries a line along; with nothing burning it picks a room.
+stage.scene.addEventListener('pointerdown', (e) => {
+  if (stage.busy) return stage.hurry();
+  const at = stage.roomAt(e.clientX, e.clientY);
+  if (at !== null) choose(at);
+});
 window.addEventListener('resize', () => stage.layout());
 for (const type of ['pointerup', 'click'] as const) window.addEventListener(type, () => sound.unlock(), { passive: true });
 document.addEventListener('contextmenu', (e) => e.preventDefault());
@@ -322,10 +429,12 @@ requestAnimationFrame(() => stage.layout());
 declare global {
   interface Window {
     /** For the smoke test. */
-    __soto: { readonly state: GameState; readonly busy: boolean };
+    __soto: { readonly state: GameState; readonly busy: boolean; readonly line: readonly number[]; readonly room: number };
   }
 }
 window.__soto = {
   get state() { return state; },
   get busy() { return stage.busy; },
+  get line() { return line; },
+  get room() { return room; },
 };
