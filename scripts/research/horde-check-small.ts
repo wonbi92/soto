@@ -1,3 +1,5 @@
+// @ts-nocheck
+// 한 번 쓰고 버리는 조사용 계산이에요. 보고서 "지킴이 구조 확장과 뱀서 접목"의 표를 만든 스크립트예요.
 import { active, fight, nameOf, SLOTS, YEARS, type Keeper, type Run } from '../../sketches/keeper/core/index';
 import { TOOLS, NIGHT, TOUCH } from '../../sketches/keeper/core/specs';
 import { change, choices, dice, owned, randomBoard } from '../../sketches/keeper/scripts/search';
