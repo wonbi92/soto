@@ -18,7 +18,7 @@ export interface Trip {
   seed: number;
   /** Which year it is, from its first night to its last. */
   year: Year;
-  /** The tools that had been opened when it began; they settle what the pouch holds. */
+  /** The opened tools that the player brought along; they settle what the pouch holds. */
   tools: Tool[];
   /** The seed of the next fight's critical hits. */
   luck: number;

@@ -71,9 +71,6 @@ export interface Night {
   /** The size of what comes out of the pouch this night. */
   size: number;
 }
-/** How a year was finished: by the element that did most on the last night, or by holding out. */
-export type Way = El | 'time';
-
 /** A tool that has become something else. */
 export type Evo = 'bonfire' | 'whirl' | 'carry' | 'fine' | 'porridge';
 export type Reaction = 'blaze' | 'out' | 'spark' | 'ice';

@@ -1,5 +1,5 @@
-import { active, BARK, crowd, DAWN, EVO, fight, type Act, type Active, type Beat, type Evo, type Foe, type Nature, type Result, type Run, type Who } from '../core';
-import { bareTool, bit, bitPicture, boss, elIcon, evolved, gust, JOB, JOBS, lookOf, puff, smudge, strike, type Look } from './art';
+import { active, BARK, crowd, DAWN, EVO, fight, gustsOf, HEAVY, PEEL, type Act, type Active, type Beat, type Evo, type Foe, type Nature, type Result, type Run, type Who } from '../core';
+import { bareTool, bit, bitPicture, boss, elIcon, evolved, gust, JOB, JOBS, lookOf, puff, smudge, SQUALL, strike, type Look } from './art';
 import { buzz } from './audio';
 import { h } from './dom';
 import { app, boxOf, burst, calm, columnOf, el, local, pace, plateBox, quick, shake, sound, spot, type Spot } from './stage';
@@ -20,6 +20,8 @@ interface Body {
   hp: number;
   fog: number;
   shell: number;
+  /** Hard all over: whatever is not a critical hit lands only half on it. */
+  hide: boolean;
   state: 'out' | 'in' | 'gone';
 }
 let bodies: Body[] = [];
@@ -46,11 +48,11 @@ export function gatherCrowd(foe: Foe): void {
   const old = foe.packs.find((p) => p.pieces)?.pieces;
   const called = foe.packs.flatMap((p) => p.piece ?? []);
   bodies = all.map((u, i) => {
-    const nature: Nature = { ...(u.icy ? { icy: true } : {}), ...(u.burning ? { burning: true } : {}), fog: u.fog, shell: u.shell };
+    const nature: Nature = { ...(u.icy ? { icy: true } : {}), ...(u.burning ? { burning: true } : {}), fog: u.fog, shell: u.shell, ...(u.hide ? { hide: true as const } : {}) };
     const size = u.who === 'chief' && old ? OLD : SIZE[u.who];
     const across = u.who === 'piece' ? LANES[called.indexOf(u.piece!)]! : lane(i, u.who);
     const node = h(`div.aekin.${u.who}${u.who === 'chief' && old ? '.old' : ''}`, null, h('i', { svg: u.who === 'chief' ? (old ? boss(old, nature) : smudge(nature)) : u.who === 'piece' ? bit(u.piece!, nature) : puff(nature, u.who, i) }), u.who === 'small' ? null : h('span.bar', null, h('u'), u.who === 'chief' || u.who === 'piece' ? h('em', null, String(u.hp)) : null));
-    const b: Body = { node, who: u.who, size, lane: across, x: across * w, y: 0, far: u.far, hp: u.hp, fog: u.fog, shell: u.shell, state: 'out' };
+    const b: Body = { node, who: u.who, size, lane: across, x: across * w, y: 0, far: u.far, hp: u.hp, fog: u.fog, shell: u.shell, hide: u.hide, state: 'out' };
     // The first to come lowest; the chief in the middle, behind them.
     b.y = u.who === 'chief' ? (old ? top + 38 : top + Math.min(52, room * 0.5)) : u.who === 'piece' ? top + 22 + (across === 0.5 ? 34 : 0) : top + 10 + room * (1 - i / all.length) * 0.9;
     put(b);
@@ -98,10 +100,12 @@ function pop(text: string, look: string, at: Spot, ms = 800): void {
   const n = h(`b.pop.${look}`, null, text);
   el.fx.append(n);
   const x = Math.max(26, Math.min(app.clientWidth - 26, at.x));
+  // Nor does one rise into the head of the page.
+  const sky = local(el.sky);
+  at = { x, y: Math.max(sky.y - sky.h / 2 + 46, at.y) };
   // A number that would lie on a fresh one stands above it.
   const now = performance.now();
   numbers = numbers.filter((p) => p.until > now);
-  at = { x, y: at.y };
   for (let k = 0; k < 3 && numbers.some((p) => Math.abs(p.x - x) < 44 && Math.abs(p.y - at.y) < 22); k++) at.y -= 24;
   numbers.push({ ...at, until: now + quick(ms) * 0.45 });
   const to = (y: number, s: number): string => `translate(${x}px,${at.y + y}px) translate(-50%,-50%) scale(${s})`;
@@ -193,8 +197,8 @@ const counted = (): void => {
   el.kills.textContent = `${kills}/${bodies.length}`;
 };
 
-/** Plays a fight from its first moment; `done` gets how it ended and which evolutions were seen. */
-export function playFight(table: Run, luck: number, skill: HTMLButtonElement, done: (r: Result, evos: Evo[]) => void): void {
+/** Plays a fight from its first moment; `done` gets how it ended. */
+export function playFight(table: Run, luck: number, skill: HTMLButtonElement, done: (r: Result) => void): void {
   run = table;
   seed = luck;
   battle = { result: fight(run, { luck, log: true }), t: 0, paused: false };
@@ -222,6 +226,7 @@ export function playFight(table: Run, luck: number, skill: HTMLButtonElement, do
   let last = performance.now();
   let wake = 0;
   let light = false;
+  const gusts = gustsOf(run.foe).map((p) => p.from);
   const tick = (now: number): void => {
     if (battle !== playing) return;
     const dt = Math.min(now - last, 60) * pace.speed;
@@ -243,6 +248,10 @@ export function playFight(table: Run, luck: number, skill: HTMLButtonElement, do
       play(beat);
     }
     while (ticked < t && ticked < result.time) if (result.steps[++ticked]?.held) holding();
+    if (gusts.length && t >= gusts[0]!) {
+      gusts.shift();
+      squall();
+    }
     const k = Math.min(result.steps.length - 1, Math.max(1, Math.floor(t)));
     move(result, t < 1 ? 0 : k, dt);
     el.night.style.setProperty('--at', `${Math.min(100, (100 * Math.max(0, t)) / DAWN)}%`);
@@ -264,7 +273,7 @@ export function playFight(table: Run, luck: number, skill: HTMLButtonElement, do
         if (battle !== playing) return;
         battle = null;
         dropKite();
-        done(playing.result, [...begun]);
+        done(playing.result);
       }, result.won ? 900 : 1100);
     }
   };
@@ -298,6 +307,14 @@ function move(result: Result, k: number, dt: number): void {
       if (em) em.textContent = String(step.hp[i]);
     }
   });
+}
+/** A gust comes down: everybody in it at once. */
+function squall(): void {
+  const n = h('i.squall', { svg: SQUALL });
+  el.sky.append(n);
+  shout('돌풍!', 'wind', 0.34);
+  sound.fan();
+  n.animate([{ transform: 'translateX(-105%)', opacity: 1 }, { transform: 'translateX(-10%)', opacity: 0.9, offset: 0.5 }, { transform: 'translateX(105%)', opacity: 0.2 }], { duration: quick(900), easing: 'ease-in-out' }).onfinish = () => n.remove();
 }
 /** The first time an evolution does its deed in a fight: everything waits for its picture and its name. */
 function become(evo: Evo, a: Active): void {
@@ -335,7 +352,7 @@ function play(beat: Beat): void {
     for (const x of beat.blows) {
       const b = bodies[x.u]!;
       did.get(x.by)!.harm += x.n;
-      if (b.who === 'chief' && x.n) pop(String(x.n), 'fire.small', { x: place(b).x + ((beat.t * 37) % 60) - 30, y: place(b).y + 8 });
+      if (b.who === 'chief' && x.n) pop(String(x.n), `fire.small${b.hide ? '.half' : ''}`, { x: place(b).x + ((beat.t * 37) % 60) - 30, y: place(b).y + 8 });
       lit(b);
     }
     for (const id of new Set(beat.blows.map((x) => x.by))) redo(id);
@@ -445,7 +462,7 @@ function act(beat: Act, a: Active, box: HTMLElement, look: Look): void {
   const from = spot(box);
   const big = a.thing.lv > 1;
   const art = box.querySelector('.art')!;
-  const flight = tool === 'arrow' ? 240 : tool === 'salt' ? 260 : tool === 'bell' ? 300 : tool === 'fan' ? 260 : 0;
+  const flight = tool === 'arrow' ? 240 : tool === 'salt' ? 260 : tool === 'bell' ? 300 : tool === 'fan' ? 260 : tool === 'bean' ? 280 : tool === 'sieve' ? 300 : 0;
   landing.set(beat.id, performance.now() + quick(flight) + 10);
   for (const id of a.bells) boxOf(id)?.querySelector('.art')?.animate([{ transform: 'rotate(0)' }, { transform: 'rotate(12deg)' }, { transform: 'rotate(-10deg)' }, { transform: 'rotate(0)' }], { duration: quick(260) });
   if (beat.wide) drawn = Math.min(drawn, 0.25);
@@ -458,11 +475,17 @@ function act(beat: Act, a: Active, box: HTMLElement, look: Look): void {
     const d = did.get(beat.id)!;
     d.harm += blow.n;
     if (blow.crit) d.crits++;
-    if (blow.cleared) b.fog = Math.max(0, b.fog - 1);
+    const misty = b.fog > 0;
+    if (tool === 'bean') {
+      // Every bean takes a layer of each off; the porridge takes them all.
+      const all = a.evo === 'porridge';
+      b.shell = all ? 0 : Math.max(0, b.shell - PEEL.shell);
+      b.fog = all ? 0 : Math.max(0, b.fog - PEEL.fog);
+    } else if (blow.cleared) b.fog = Math.max(0, b.fog - 1);
     if (blow.cracked) b.shell = 0;
     if (blow.how === 'bounce') b.shell = Math.max(0, b.shell - 1);
     if (blow.cleared || blow.cracked || blow.how === 'bounce') layers(b);
-    if (blow.cleared && (b.who === 'chief' || b.who === 'piece')) shout(b.fog ? '휘잉!' : '안개 걷혔다!', 'wind');
+    if (blow.cleared && misty && (b.who === 'chief' || b.who === 'piece')) shout(b.fog ? '휘잉!' : '안개 걷혔다!', 'wind');
     if (blow.cracked) {
       if (b.who === 'chief' || b.who === 'piece') shout('다 깨졌다!', 'crack');
       sound.crack();
@@ -481,7 +504,7 @@ function act(beat: Act, a: Active, box: HTMLElement, look: Look): void {
     if (blow.n) {
       hitBody(b);
       if (blow.crit) critical(blow.n, at);
-      else if (b.who !== 'small') pop(String(blow.n), 'dealt', { x: at.x + ((beat.id * 37 + beat.t * 23) % 100) - 50, y: at.y + ((beat.id * 17 + beat.t * 11) % 40) - 14 });
+      else if (b.who !== 'small') pop(String(blow.n), b.hide ? 'dealt.half' : 'dealt', { x: at.x + ((beat.id * 37 + beat.t * 23) % 100) - 50, y: at.y + ((beat.id * 17 + beat.t * 11) % 40) - 14 });
     }
     if (!heard) {
       heard = true;
@@ -510,6 +533,29 @@ function act(beat: Act, a: Active, box: HTMLElement, look: Look): void {
     beat.blows.forEach((blow, i) => {
       for (let k = 0; k < (calm ? 1 : 3); k++) fly(from, bodies[blow.u]!, h(`i.grain.${look}`), flight - 20 + k * 10, () => !k && land(i), { arc: (i - 1.5) * 26 + (k - 1) * 12, from: 0.6, to: 1, delay: k * 14 });
     });
+  } else if (tool === 'bean') {
+    art.animate([{ transform: 'none' }, { transform: 'translateY(8px) scale(.92)', offset: 0.3 }, { transform: 'translateY(-10px) scale(1.06)' }, { transform: 'none' }], { duration: quick(340) });
+    sound.salt();
+    beat.blows.forEach((blow, i) => fly(from, bodies[blow.u]!, h(`i.grain.bean.${look}`), flight - 20, () => land(i), { arc: (i - 2.5) * 22, from: 0.7, to: 1 }));
+  } else if (tool === 'sieve') {
+    art.animate([{ transform: 'none' }, { transform: 'rotate(-14deg) scale(1.1)', offset: 0.4 }, { transform: 'none' }], { duration: quick(360) });
+    sound.rustle();
+    (beat.held ?? []).forEach((u, i) => {
+      const b = bodies[u]!;
+      const stop = Math.round(a.n * (b.who === 'chief' ? HEAVY : 1));
+      if (!i) did.get(beat.id)!.bought += stop;
+      fly(from, b, h('i.net', { svg: bareTool('sieve', look) }), flight, () => {
+        if (b.state === 'gone') return;
+        b.node.querySelector('.held')?.remove();
+        const n = h('i.held', null, h('i', { svg: bareTool('sieve', look) }), h('b', null, '구멍 세는 중'));
+        b.node.append(n);
+        window.setTimeout(() => n.remove(), (stop * 100) / pace.speed);
+      }, { from: 0.8, to: 1 });
+    });
+    window.setTimeout(() => {
+      landAll();
+      redo(beat.id);
+    }, quick(flight));
   } else if (tool === 'fan') {
     art.animate([{ transform: 'rotate(-34deg)' }, { transform: 'rotate(34deg)' }, { transform: 'rotate(-14deg)' }, { transform: 'none' }], { duration: quick(420) });
     sound.fan();

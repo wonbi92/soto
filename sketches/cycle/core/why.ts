@@ -1,10 +1,10 @@
 import { active } from './board';
 import { dice, inside } from './draw';
-import { fight, type Terms } from './fight';
-import { KINDS, MOST } from './specs';
+import { crowd, fight, type Terms } from './fight';
+import { KINDS, MOST, TOOLS } from './specs';
 import { layOut, planOf, Search, stockOf } from './solve';
 import { gone, left, seen, type Trip } from './trip';
-import type { Active, Kind, Result, Run, Tool, Who } from './types';
+import type { Active, Foe, Kind, Pack, Result, Run, Tool, Who } from './types';
 import { CALL, foeOn, LAST_NIGHT, NIGHTS, outBy } from './year';
 
 /** A fight in which the dog is used, if it is needed, a moment before the door is reached. */
@@ -38,6 +38,35 @@ export function lacking(run: Run, result: Result, terms: Terms): Lack {
   });
   const best = tried.reduce((a, b) => (b.part < a.part - 1e-9 ? b : a));
   return { who: result.at ?? (result.left.chief ? 'chief' : result.left.piece ? 'piece' : result.left.thick ? 'thick' : 'small'), tool: best.tool, won: best.won };
+}
+/** What the rule of the year did to this very fight. Counted from the fight itself, not guessed. */
+export type Ruled =
+  /** Most hits on the hard ones landed only half. `won`: had they landed in full, this fight would have been won. */
+  | { type: 'hard'; hits: number; halved: number; won: boolean }
+  /** So many of the small ones that came all at once stood at the roof together. `gust`: which one, from 1; `acted`: how often the tools that hurt had moved since it came. */
+  | { type: 'gust'; gust: number; n: number; left: number; acted: number };
+/** The parts of a crowd that come all at once. */
+export const gustsOf = (foe: Foe): Pack[] => (foe.gust ? foe.packs.filter((p) => p.who === 'small' && p.n > 1 && p.gap <= 0.5) : []);
+export function ruled(run: Run, result: Result, terms: Terms): Ruled | null {
+  const all = crowd(run.foe);
+  const { beats, steps, time, at } = fight(run, { ...terms, log: true });
+  const crew = new Map(active(run).map((a) => [a.thing.id, a]));
+  if (at === 'small') {
+    // The latest gust that has somebody at the door.
+    const foremost = (from: number, n: number): number => all.filter((u) => u.who === 'small' && u.from >= from && u.from < from + n * 0.5 && (steps[time]?.at[u.i] ?? -1) === 0).length;
+    const gusts = gustsOf(run.foe);
+    const k = gusts.findLastIndex((p) => foremost(p.from, p.n) > 0);
+    const own = gusts[k];
+    // One or two stragglers are no gust any more.
+    const left = own ? all.filter((u) => u.who === 'small' && u.from >= own.from && u.from < own.from + own.n * 0.5 && steps[time]!.hp[u.i]! > 0).length : 0;
+    if (own && left * 3 >= own.n) return { type: 'gust', gust: k + 1, n: own.n, left, acted: beats.filter((b) => b.type === 'act' && b.t > own.from && (TOOLS[crew.get(b.id)!.thing.tool!].hits || crew.get(b.id)!.extra)).length };
+  }
+  const hard = new Set(all.filter((u) => u.hide).map((u) => u.i));
+  if (!hard.size) return null;
+  const blows = beats.flatMap((b) => (b.type === 'act' ? b.blows : [])).filter((b) => hard.has(b.u) && (b.n > 0 || b.lit));
+  const halved = blows.filter((b) => !b.crit).length;
+  const won = !result.won && fight({ ...run, foe: { ...run.foe, packs: run.foe.packs.map(({ hide: _, ...p }) => p) } }, terms).won;
+  return halved && (won || halved * 2 >= blows.length) ? { type: 'hard', hits: blows.length, halved, won } : null;
 }
 /** What a lost night came down to. Every one of these has been played out, not guessed. */
 export type Verdict =

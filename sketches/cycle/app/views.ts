@@ -1,21 +1,27 @@
 import {
-  bagOf, bossOf, callBlock, called, calledPacks, canShake, canVisit, chiefHealth, completes, EVO, EVO_LIST, EVOS, foeOn, gone, inside, KINDS, nameOf, NIGHTS, left, offer, petOf, SLOTS, taken, tonight, stockOf, waiting, WAYS, wordOf,
-  type El, type Evo, type Foe, type Nature, type Pack, type Record_, type Table, type Tool, type Trip, type Way,
+  josa, bagOf, bossOf, callBlock, called, calledPacks, canShake, canVisit, chiefHealth, completes, EVO, EVOS, foeOn, gone, inside, KINDS, nameOf, NIGHTS, left, offer, SLOTS, taken, tonight, stockOf, wordOf,
+  type El, type Evo, type Foe, type Nature, type Pack, type Table, type Tool, type Trip,
 } from '../core';
-import { bitPicture, boss, GAP, SEATS, elIcon, evolved, kindPicture, picture, POUCH, puff, SIGNS, smudge } from './art';
+import { bitPicture, boss, GAP, SEATS, elIcon, evolved, kindPicture, picture, POUCH, puff, smudge } from './art';
 import { button, h } from './dom';
-import { HOUSE } from './house';
-import { PIECES, SPEC, TOKENS } from './now';
-import { DOES_EVO, countText, DOES_KIND, ELS, pieceGives, pieceTells, traits, WAY, WHO } from './strings';
+import { PIECES, SPEC, TOKENS, YEAR } from './now';
+import { DOES_EVO, countText, DOES_KIND, laterText, pieceGives, pieceTells, traits, WHO, yearName } from './strings';
 
-export const natureOf = ({ icy, burning, fog, shell, heavy }: Pack): Nature => ({ ...(heavy ? { heavy } : {}), ...(icy ? { icy } : {}), ...(burning ? { burning } : {}), ...(fog ? { fog } : {}), ...(shell ? { shell } : {}) });
+export const natureOf = ({ icy, burning, fog, shell, heavy, hide }: Pack): Nature => ({ ...(hide ? { hide } : {}), ...(heavy ? { heavy } : {}), ...(icy ? { icy } : {}), ...(burning ? { burning } : {}), ...(fog ? { fog } : {}), ...(shell ? { shell } : {}) });
 /** One sort of a night's crowd: its picture, how many, and what it is made of. */
 export const sort = (p: Pack, words = false): HTMLElement => p.piece !== undefined ? h('span.sort.piece', { 'aria-label': `${PIECES[p.piece]!.name} 조각` }, h('i', { svg: bitPicture(p.piece) }), words ? h('b', null, `${PIECES[p.piece]!.name} 조각`) : null) : p.pieces ? h('span.sort.chief.old', { 'aria-label': WHO.chief }, h('i', { svg: boss(p.pieces) }), words ? h('b', null, WHO.chief) : null) : h(`span.sort.${p.who}`, { 'aria-label': `${WHO[p.who]} ${p.n}` },
   h('i', { svg: p.who === 'chief' ? smudge(natureOf(p)) : puff(natureOf(p), p.who) }), h('b', null, p.who === 'chief' ? (words ? WHO.chief : '') : `×${p.n}`), ...traits(p).flatMap((t) => (t.look ? [h('i.nature', { svg: elIcon(t.look) })] : [])));
+/** The row of a night has no room for every gust by itself: gusts that are alike stand together, "8씩 3번". */
+const gusted = (foe: Foe): HTMLElement[] => foe.packs.flatMap((p, i) => {
+  const like = (q: Pack | undefined): boolean => !!q && q.who === 'small' && p.who === 'small' && q.piece === undefined && q.n === p.n && q.from !== p.from;
+  if (like(foe.packs[i - 1])) return [];
+  const times = foe.packs.slice(i).findIndex((q) => !like(q) && q !== p);
+  const n = times < 0 ? foe.packs.length - i : times;
+  const s = sort(p);
+  if (n > 1) s.querySelector('b')!.textContent = `${p.n}씩 ${n}번`;
+  return [s];
+});
 export const sorts = (foe: Foe, words = false): HTMLElement[] => foe.packs.map((p) => sort(p, words));
-
-export const stamp = (way: Way | null, label = true): HTMLElement =>
-  h(`span.seal${way ? '' : '.blank'}`, null, h('i', { svg: way === 'time' ? SIGNS.kite : way ? elIcon(way) : '' }), label && way ? h('b', null, WAY[way]) : null);
 
 /** The table as it lies, very small, with what is left on the shelf beside it. */
 function small(table: Table): HTMLElement {
@@ -39,18 +45,17 @@ export interface Acts {
   bag(): void;
   about(foe: Foe): void;
   chief(): void;
-  /** A new year. */
-  again(): void;
-  play(): void;
-  book(): void;
+  /** Tells what the rule of the year means. */
+  rule(): void;
 }
-const top = (acts: Acts, title: string | HTMLElement, left: string, go: () => void): HTMLElement => h('header', null, button('side', left, go), typeof title === 'string' ? h('h1', null, title) : title, acts.mute);
+export const top = (mute: HTMLElement, title: string | HTMLElement, left: string, go: () => void): HTMLElement => h('header', null, button('side', left, go), typeof title === 'string' ? h('h1', null, title) : title, mute);
 
 /** What is left of each kind, always on the pouch. `evos`: kinds that would complete an evolution now carry its picture. */
 function strip(trip: Trip, size: number): HTMLElement {
   const left = inside(gone(trip), trip.tools);
   const s = stockOf(trip.run.things);
-  return h('div.strip', null, ...KINDS.filter((k) => bagOf(trip.tools)[k]).map((k) => {
+  const kinds = KINDS.filter((k) => bagOf(trip.tools)[k]);
+  return h('div.strip', { style: `--n:${kinds.length}` }, ...kinds.map((k) => {
     const evo = left[k] ? completes(s, k, size)[0] : undefined;
     return h(`span${left[k] ? '' : '.none'}${evo ? '.makes' : ''}`, { 'data-kind': k }, h('i', { svg: kindPicture(k) }), h('b', null, String(left[k])), evo ? h('i.evo', { svg: evolved(evo) }) : null);
   }));
@@ -75,7 +80,7 @@ export function calendar(trip: Trip, acts: Acts, drawing: boolean): HTMLElement 
     const back = canVisit(trip, i) && !(now && trip.choosing) ? (trip.ahead?.night === i && i > trip.night ? '되돌아오기' : now ? '다시 고르기' : '돌아가기') : '';
     row.append(
       h('b.name', null, n.name, back ? h('small', null, back) : null),
-      end ? h('span.who', null, h('i.old', { svg: boss(left(trip)) }), h('span.told', null, h('b', null, SPEC.chief.name), h('small', null, countText(off.length)))) : h('span.who', null, ...sorts(foe), took.length ? h('span.took', { 'aria-label': `조각 ${took.length}개 떼어 냄` }, ...took.map((p) => h('i', { svg: bitPicture(p) }))) : null),
+      end ? h('span.who', null, h('i.old', { svg: boss(left(trip)) }), h('span.told', null, h('b', null, SPEC.chief.name), h('small', null, countText(off.length)))) : h('span.who', null, ...gusted(foe), took.length ? h('span.took', { 'aria-label': `조각 ${took.length}개 떼어 냄` }, ...took.map((p) => h('i', { svg: bitPicture(p) }))) : null),
       h('span.gets', null, ...n.gift.map((k) => h('i', { svg: kindPicture(k) })), stop && (won || !trip.choosing || i < trip.night) ? h('span.picked', null, ...stop.picks.map((t) => h('i', { svg: kindPicture(TOKENS[t]!, n.size) }))) : h('span.hole', null, '?')),
     );
     return row;
@@ -86,15 +91,21 @@ export function calendar(trip: Trip, acts: Acts, drawing: boolean): HTMLElement 
     const size = night.size;
     const s = stockOf(trip.run.things);
     const again = trip.again?.picks[0];
+    // What was lent last night has gone back into the pouch this morning.
+    const loan = trip.choosing === 'gift' && !trip.again ? trip.past[trip.night - 1]?.loan : undefined;
+    const back = loan === undefined ? null : TOKENS[loan]!;
     low.append(
-      h('div.mine', null, h('p', null, h('b', null, trip.choosing === 'extra' ? '덤이에요. 오늘 밤만 빌려요' : `${night.name}, 하나 골라요`), h('small', null, trip.again ? '그때 나온 그대로예요' : trip.choosing === 'extra' ? '두 번 졌으니 하나 더 드려요' : '안 고른 것은 주머니로 돌아가요')), small(trip.run)),
+      h('div.mine', null, h('p', null, h('b', null, trip.choosing === 'extra' ? '덤 하나, 오늘 밤만 빌려요' : `${night.name}, 하나 골라요`),
+        back ? h('small.loan', null, h('i', { svg: kindPicture(back, NIGHTS[trip.night - 1]!.size) }), `빌린 ${josa(wordOf(back), '은', '는')} 주머니로 돌아갔어요`) : h('small', null, trip.choosing === 'extra' ? '아침이 되면 주머니로 돌아가요' : trip.again ? '그때 나온 그대로예요' : '안 고른 것은 주머니로 돌아가요')), small(trip.run)),
       h(`div.hands${drawing ? '.drawing' : ''}`, null, ...offer(trip).map((t, i) => {
         const k = TOKENS[t]!;
         const evo = completes(s, k, size);
-        return h(`div.offer${evo.length ? '.makes' : ''}${again === t ? '.before' : ''}`, { 'data-offer': i },
+        const card = button(`offer${evo.length ? '.makes' : ''}${again === t ? '.before' : ''}`, null, () => acts.take(i), { 'data-offer': i });
+        card.append(
           h('i.pic', { svg: kindPicture(k, size) }), h('b', null, nameOf(k in EL ? { el: k as El, lv: 1, elv: size } : { tool: k as Tool, lv: size, elv: 1 })),
           evo.length ? h('small.evo', null, h('i', { svg: evolved(evo[0]!) }), `${EVO[evo[0]!]} 완성`) : h('small', null, DOES_KIND[k]),
-          button('take', again === t ? '그때 것' : '받기', () => acts.take(i)));
+          h('span.take', null, again === t ? '그때 것' : trip.choosing === 'extra' ? '빌리기' : '받기'));
+        return card;
       })),
       h('div.pouch', null,
         h('div.cord', null,
@@ -106,12 +117,11 @@ export function calendar(trip: Trip, acts: Acts, drawing: boolean): HTMLElement 
           })() : null),
         strip(trip, size)),
     );
-  } else if (trip.done) {
-    low.append(h('div.over', null, h('p', null, h('b', null, '이 해를 넘겼어요')), h('p', null, '지난 밤을 누르면 거기서 다시 해요'), h('div.pair', null, button('plain', '마을로', acts.home), button('go', '새해 시작', acts.again))));
   } else {
     low.append(h('div.over', null, small(trip.run), h('p', null, '지난 밤을 누르면 그때로 돌아가요'), button('go', '상으로', acts.back), h('div.pouch', null, h('div.cord', null, button('bagbutton', h('span', null, h('i', { svg: POUCH }), '주머니 보기'), acts.bag)), strip(trip, NIGHTS[trip.night + 1]?.size ?? night.size))));
   }
-  return h('div.view.year', null, top(acts, SPEC.name, '마을', acts.home), h('section.nights', null, ...rows), low);
+  const title = button('titled', h('span', null, h('b', null, yearName(YEAR)), h('small', null, SPEC.rule)), acts.rule, { 'aria-label': `${yearName(YEAR)}, ${SPEC.rule}` });
+  return h('div.view.year', null, top(acts.mute, title, '처음', acts.home), h('section.nights', null, ...rows), low);
 }
 const EL = { fire: 1, water: 1, wind: 1, bolt: 1 };
 
@@ -143,38 +153,8 @@ export function recipe(evo: Evo): HTMLElement {
     h('span.part.made', null, h('i', { svg: evolved(evo) }), h('small', null, EVO[evo])),
     h('p', null, DOES_EVO[evo]));
 }
-const TOOLS: Tool[] = ['arrow', 'salt', 'fan', 'bell', 'kite'];
-/** The three evolutions, known from the start, and every tool with every element: a shadow until it has been made once. */
-export function book(rec: Record_, acts: Acts): HTMLElement {
-  return h('div.view.bookview', null, top(acts, '조합 책', '마을', acts.home),
-    h('section.recipes', null, ...EVO_LIST.filter((e) => TOOLS.includes(EVOS[e].tool)).map((e) => {
-      const node = recipe(e);
-      if (rec.evos.includes(e)) node.classList.add('seen');
-      return node;
-    })),
-    h('section.pairs', null, ...TOOLS.flatMap((tool) => ELS.map((e) => {
-      const t = { tool, el: e, lv: 1, elv: 1 };
-      const made = rec.book.includes(`${e} ${tool}`);
-      const pet = petOf(t);
-      return h(`div.cell${made ? '' : '.dark'}${pet ? '.pet' : ''}`, { 'aria-label': made ? nameOf(t) : '아직 몰라요' }, h('i', { svg: picture(t) }), h('b', null, made ? (pet ?? nameOf(t)) : '?'));
-    }))),
-    h('p.foot', null, `담아 보면 그림이 살아나요 ${rec.book.length}/20`));
-}
-
-/** A house for each way of finishing a year: it is lit once a year has been finished that way. */
-export function village(trip: Trip | null, rec: Record_, acts: Acts): HTMLElement {
-  const going = trip && !trip.done && (trip.night > 0 || !trip.choosing || !!trip.ahead);
-  return h('div.view.village', null,
-    h('header', null, h('span.side'), h('h1', null, '우리 마을'), acts.mute),
-    h('section.homes', null, ...WAYS.map((w) => h(`div.home${rec.seals.includes(w) ? '.lit' : ''}`, { 'data-way': w }, h('i.house', { svg: HOUSE }), stamp(w), h('small', null, `${WAY[w]} 넘긴 해`)))),
-    h('p.count', null, rec.years ? `지금까지 ${rec.years}해를 넘겼어요` : '한 해를 넘기면 집에 불이 켜져요'),
-    h('div.pair', null, button('plain.tobook', '조합 책', acts.book), button('go', going ? '이어 하기' : '새해 시작', () => (going ? acts.play() : acts.again()))),
-    going ? button('restart', '새해부터 다시 시작', acts.again) : null,
-  );
-}
-
 /**
- * The old year's chief, big, every piece a button around it: tapping one calls it over for tonight, or sends it back. Where a piece is gone there is a hole.
+ * The year's chief, big, every piece a button around it: tapping one calls it over for tonight, or sends it back. Where a piece is gone there is a hole.
  * `tap` gets the piece; `calls`: pieces can be called from here (at the table), otherwise they are only looked at.
  */
 export function chiefView(trip: Trip, calls: boolean, about: number | null, tap: (piece: number) => void, close: () => void): HTMLElement {
@@ -189,11 +169,11 @@ export function chiefView(trip: Trip, calls: boolean, about: number | null, tap:
     if (!on.includes(i)) return h('span.seat.gone', { style, 'aria-label': `${p.name} 조각, 떼어 냄` }, h('i', { svg: GAP }));
     const packs = calledPacks(trip.year, night, [i]);
     // Not out yet: it can be looked at, but not called.
-    const early = !why && !waiting(trip).includes(i);
-    return button(`seat${early ? '.early' : ''}${over.includes(i) ? '.on' : ''}${about === i ? '.about' : ''}`, h('span', null, h('i', { svg: bitPicture(i) }), h('b', null, why === 'last' ? p.name : String(packs[0]!.hp))), () => tap(i), { style, 'data-piece': i, 'aria-label': `${p.name} 조각` });
+    const later = why === 'last' ? '' : laterText(i, trip.night);
+    return button(`seat${later ? '.early' : ''}${over.includes(i) ? '.on' : ''}${about === i ? '.about' : ''}`, h('span', null, h('i', { svg: bitPicture(i) }), h('b', null, p.name, why === 'last' ? null : h('em', null, later || String(packs[0]!.hp)))), () => tap(i), { style, 'data-piece': i, 'aria-label': `${p.name} 조각${later ? `, ${later} 부를 수 있어요` : ''}` });
   });
   const told = about !== null && on.includes(about)
-    ? [h('b', null, `${PIECES[about]!.name} 조각${why === 'last' ? '' : `, 오늘은 힘 ${calledPacks(trip.year, night, [about])[0]!.hp} · ${pieceTells(about, calledPacks(trip.year, night, [about]))}`}`), h('small', null, pieceGives(about))]
+    ? [h('b', null, laterText(about, trip.night) && why !== 'last' ? `${PIECES[about]!.name} 조각은 ${laterText(about, trip.night)} 부를 수 있어요` : `${PIECES[about]!.name} 조각${why === 'last' ? '' : `, 오늘은 힘 ${calledPacks(trip.year, night, [about])[0]!.hp} · ${pieceTells(about, calledPacks(trip.year, night, [about]))}`}`), h('small', null, pieceGives(about))]
     : why === 'lost' ? [h('b', null, '오늘은 더 못 불러요'), h('small', null, '부른 싸움에 져서 조각이 돌아갔어요')]
     : why === 'extra' ? [h('b', null, '오늘은 못 불러요'), h('small', null, '덤을 받은 밤에는 조각이 안 와요')]
     : why === 'last' ? [h('b', null, on.length ? '남은 조각을 달고 왔어요' : '조각을 모두 떼어 냈어요'), h('small', null, `우두머리 힘 ${size}`)]

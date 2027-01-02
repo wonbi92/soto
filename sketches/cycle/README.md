@@ -1,6 +1,6 @@
-# 열두 해 (sketch, phase 1: rules, simulation, tests)
+# 열두 해 (sketch, phases 1 and 2: rules, and screens for three years)
 
-`sketches/ahead/` in a frame of years. It answers: if every year changes one rule and brings another chief, does last year's table stop working, without anything growing for good? Three years so far. The new screens (year's end, choice of year, 도감, drawings of the new tools) are phase 2; the page here plays only 쥐의 해 on the old screens, with simple stand-in drawings.
+`sketches/ahead/` in a frame of years. It answers: if every year changes one rule and brings another chief, does last year's table stop working, without anything growing for good? Three years so far, all playable on the page, and 매운 바퀴 after them. Not tried yet: real phones, Safari, the sound by ear, and whether it is fun.
 
 ## The years
 
@@ -26,6 +26,15 @@ Lost call, going back and giving up in the middle: as in `ahead`.
 
 **Opening.** A later year is open when the one before is finished; finished years can be played again with everything that is open. 쥐의 해 opens 체, 소의 해 opens 팥, 호랑이의 해 opens 매운 바퀴: the same three years with health ×1.12 (crowds), ×1.3 (pieces, chief). Nothing else is kept but the 도감.
 
+**What comes along.** Before a year begins the player says for each opened tool whether it comes along (at first all do). `beginYear(profile, year, seed, bring)` checks it against the opened tools; the year keeps its own list, and only these tools change the pouch. Left at home, the pouch is the one from before the tool was opened. So opening a tool never takes anything away.
+
+## The screens
+
+- **Home** (`app/pages.ts`): the three years with emblem, rule and chief; the next one stands out, locked ones say what opens them. A year under way goes on from here, and starting another asks first. After 호랑이의 해 a switch leads to 매운 바퀴. Then, if tools are open, the sheet with what comes along.
+- **The year**: the rule stands over the calendar and for a moment over each fight. Hits that land half say 절반, gusts say 돌풍!, and a lost night says what the rule did to it, counted from that fight (`ruled` in `core/why.ts`).
+- **End of a year**: what was finished, what it opened, the next year's rule, how much was new and how much is still blank.
+- **도감**: ways of winning first. What is found shows its drawing and what it does, the rest a hint with a part left out. What is new is marked until it has been seen.
+
 ## The two tools
 
 | | Does (size 1/2/3) | Fire / water / lightning / wind | Evolution | In the pouch (always 24) |
@@ -45,7 +54,7 @@ After two lost fights against the night's own crowd one thing more is **lent for
 
 ## State
 
-`core/profile.ts` (kept: opened tools, entries, finished years, 매운 바퀴) and `core/trip.ts` (this year: year, lap, tools, seed, nights, pieces). Plain JSON, saved together as `aekmagi-cycle-1`.
+`core/profile.ts` (kept: opened tools, entries, finished years, 매운 바퀴) and `core/trip.ts` (this year: year, lap, tools, seed, nights, pieces). Plain JSON, saved together as `aekmagi-cycle-1` (`app/store.ts`). What cannot be read, or comes from phase 1, becomes a new profile; if only the year cannot be read, the profile stays.
 
 ## Measured
 
@@ -88,6 +97,21 @@ Commonest tables of the strong player from 칠석 on (no shape is above 10%):
 - 소의 해: lightning arrow beside a bell, then salt; the same, then a second arrow; lightning arrow without the bell.
 - 호랑이의 해: fire 액막이연 with salt behind it; 달집불 beside a bell, then an arrow; the same, then salt.
 
+### What comes along: four choices
+
+`sim.ts loadout`: the same seeds with each choice. In brackets the difference to bringing nothing, in points, ± its standard error. Middling 1000 years a cell, careful 400. Nothing was tuned after it. The first time through there is less to choose: nothing in 쥐의 해, only 체 in 소의 해.
+
+| | nothing | 체 | 팥 | both |
+| --- | --- | --- | --- | --- |
+| 쥐의 해, middling | 62.1 | 55.7 (−6.4 ± 1.7) | **65.8** (+3.7 ± 1.4) | 61.9 (−0.2 ± 1.8) |
+| 쥐의 해, careful | **97.5** | 95.3 (−2.3 ± 1.3) | 96.0 (−1.5 ± 0.9) | 96.3 (−1.3 ± 1.2) |
+| 소의 해, middling | **49.8** | 46.3 (−3.5 ± 1.5) | 49.4 (−0.4 ± 1.2) | 44.6 (−5.2 ± 1.7) |
+| 소의 해, careful | 82.5 | **83.8** (+1.3 ± 1.6) | 82.8 (+0.3 ± 1.6) | 82.5 (0.0 ± 1.9) |
+| 호랑이의 해, middling | **35.6** | 29.7 (−5.9 ± 1.4) | 34.1 (−1.5 ± 1.3) | 31.3 (−4.3 ± 1.5) |
+| 호랑이의 해, careful | **75.0** | 67.8 (−7.3 ± 2.8) | 73.0 (−2.0 ± 2.2) | 65.5 (−9.5 ± 2.9) |
+
+In every year some choice with a new tool is about as good as none: 팥 alone is never more than 2 points worse. 체 costs the middling player 3 to 6 points everywhere and the careful one 7 in 호랑이의 해; only for the careful player in 소의 해 is it level. The default, both, is the worst or nearly the worst choice in 소의 해 (middling) and 호랑이의 해. These players do not know how to build around a new tool, which is part of it.
+
 ### What conflicts
 
 - **Strong 80 to 97% on a bare last night, against the middling player finishing.** With the same things the strong table is 2 to 2.5 times the middling one. A bare chief that the strong player sometimes loses to is one the middling player never beats. Chosen: the middling player's year. The careful and the middling player win 91 to 99% of single fights on a bare night.
@@ -103,12 +127,12 @@ Commonest tables of the strong player from 칠석 on (no shape is above 10%):
 ## Run
 
 ```
-npx vite sketches/cycle                                       # to play (쥐의 해 only)
+npx vite sketches/cycle                                       # to play
 npx vite build -c sketches/cycle/vite.config.ts               # one file: sketches/cycle/dist/index.html
 npx tsc -p sketches/cycle --noEmit
 npx vitest run --config sketches/cycle/vitest.config.ts
 NODE_PATH=$(npm root -g) npx tsx sketches/cycle/scripts/smoke.ts     # needs Playwright and a build
-SIM_YEAR=rat|ox|tiger npx tsx sketches/cycle/scripts/sim.ts [players|calls|last|build|open|relief|saves|length|heavy]
+SIM_YEAR=rat|ox|tiger npx tsx sketches/cycle/scripts/sim.ts [players|calls|last|build|open|relief|saves|length|heavy|loadout]
     # without a part all of them, 35 to 80 minutes a year on four cores; SIM_SCALE=0.1 for a quick look; SIM_TOOLS=sieve,bean (or empty) for other opened tools
 npx tsx sketches/cycle/scripts/quick.ts ox+sieve middling:400 careful-one:100     # a few years of some players; "!" after the year for 매운 바퀴
 ```

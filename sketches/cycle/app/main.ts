@@ -1,22 +1,23 @@
 import './style.css';
 import {
-  active, begin, call, callBlock, called, choose, combine, discover, endYear, EVO, extraWaits, find, fight, fought, goOn, gone, inSlot, inside, join, josa, judge, lacking, left, links, nameOf, near, NIGHTS, note, odds, openExtra, PATHS, petOf, place, power, recipes, seal, shake as shakeBag, shelve, SLOTS, split, startYear, takeOut, taken, tally, totals, visit, waiting, waysOf, wordOf,
-  type Active, type Evo, type Join, type Reaction, type Result, type Run, type Thing, type Trip, type Way,
+  active, begin, beginYear, call, callBlock, called, choose, combine, discover, endYear, ENTRIES, EVO, extraWaits, find, fight, fought, goOn, gone, inSlot, inside, join, josa, judge, lacking, left, links, nameOf, near, NIGHTS, odds, openExtra, PATHS, petOf, place, power, recipes, ruled, shake as shakeBag, shelve, SLOTS, split, startYear, takeOut, taken, tally, totals, visit, waiting, wordOf, YEAR_IDS,
+  type Active, type Evo, type Join, type Reaction, type Result, type Run, type Thing, type Tool, type Trip, type Year,
 } from '../core';
-import { bitPicture, boss, elIcon, evolved, JOBS, kindPicture, lookOf, picture, POUCH, REACT, SIGNS, TINT, type Look } from './art';
+import { bitPicture, boss, elIcon, emblem, evolved, kindPicture, lookOf, picture, POUCH, REACT, SIGNS, TINT, type Look } from './art';
 import { buzz } from './audio';
 import { battle, clearSky, didBoxes, gatherCrowd, playFight, tear, useSkill, type Did } from './battle';
 import { dogFigure, PAW } from './dog';
 import { button, h } from './dom';
-import { HOUSE, KITE } from './house';
 import { app, boxOf, burst, drawThing, EDGE, el, local, measure, pace, plateBox, SIDE, size, sound, spot, toast } from './stage';
-import { PIECES, TOKENS, YEAR } from './now';
+import { setYear, TOKENS, YEAR } from './now';
+import { askSheet, book, bringSheet, ending, home } from './pages';
 import { loadSave, writeSave } from './store';
-import { countText, lackText, nearText, num, plates, sec, takenText, tells, tipOf, traits, verdictText, WHO } from './strings';
-import { bagView, book, calendar, chiefView, recipe, sorts, stamp, village, type Acts } from './views';
+import { countText, lackText, nearText, num, plates, RULE, ruledText, sec, someOf, takenText, tells, tipOf, traits, verdictText, WHO } from './strings';
+import { bagView, calendar, chiefView, recipe, sorts, type Acts } from './views';
 
-/** The village, the calendar and the book are pages over the table; the rest happens at the table. */
-type Mode = 'village' | 'book' | 'year' | 'lay' | 'fight' | 'won' | 'lost' | 'end';
+/** The choice of a year, the 도감, the calendar and the end of a year are pages over the table; the rest happens at the table. */
+type Page = 'home' | 'book' | 'year' | 'lay' | 'end';
+type Mode = Page | 'fight' | 'won' | 'lost';
 const save = loadSave();
 /** The app gives a year its seed; from then on everything follows from it. */
 const newSeed = (): number => {
@@ -26,12 +27,17 @@ const newSeed = (): number => {
     return Date.now() % 2147483647;
   }
 };
-/** The old screens play the first year, without what has been opened: its pictures and pages are still to come. */
-const newTrip = (): Trip => startYear(newSeed(), YEAR);
-let trip: Trip = save.trip ?? newTrip();
+/** A year is being played. Without one there is only a first night behind the pages that nobody sees. */
+let going = save.trip !== null;
+let trip: Trip = save.trip ?? startYear(1);
+setYear(trip.year, trip.tools);
 /** The table of the trip, while it is being played on. */
 let run: Run = trip.run;
-let mode: Mode = save.away ? 'village' : trip.choosing || trip.done ? 'year' : 'lay';
+let mode: Mode = save.ended ? 'end' : save.away ? 'home' : trip.choosing ? 'year' : 'lay';
+/** Nobody has finished a year yet: the hand and the hints over the roof still teach. */
+const novice = (): boolean => !save.profile.finished.length;
+/** The lap that the choice of years shows. */
+let lap: 0 | 1 = going ? trip.year.lap : save.profile.heavy && save.profile.finished.length === YEAR_IDS.length ? 1 : 0;
 let picked: number | 'foe' | 'evo' | null = null;
 /** After a fight: what each tool did, shown on the dishes instead of the plates. */
 let took: Map<number, Did> | null = null;
@@ -53,18 +59,17 @@ const go = button('go', '싸움 시작', start);
 const bagButton = button('tobag', h('span', null, h('i', { svg: POUCH }), h('b')), openBag, { 'aria-label': '주머니 보기' });
 /** The old year's chief as it is now, and how many of its pieces come over tonight. */
 const chiefButton = button('tochief', h('span', null, h('i'), h('small', null, '미리 액땜'), h('b')), () => openChief(), { 'aria-label': '미리 액땜' });
-const extra = button('extra', '덤 하나', takeExtra);
+const extra = button('extra', '덤 빌리기', takeExtra);
 const fast = button('fast', '빨리', hurry, { 'aria-label': '빨리 보기' });
 /** In the fight it takes the place of the start button. It answers the finger at once, not when it is lifted. */
 const skill = h('button.skill', { type: 'button', onpointerdown: bark, onclick: (e: Event) => (e as MouseEvent).detail === 0 && bark() }, h('i', { svg: dogFigure(true) }), h('span', null, h('b', null, '멍멍!'), h('small'))) as HTMLButtonElement;
 el.low.append(el.shelf, h('footer', null, bagButton, chiefButton, extra, go, fast, skill));
-app.append(h('header', null, steps, h('span', null, mutes[0]!)), el.sky, el.sum, h('section.table', null, el.grid), el.low, el.panel, el.card, el.fx, el.hand, el.page, el.bag, el.chief, el.toast);
+app.append(h('header', null, steps, h('span', null, mutes[0]!)), el.sky, el.sum, h('section.table', null, el.grid), el.low, el.panel, el.card, el.fx, el.hand, el.page, el.slip, el.bag, el.chief, el.toast);
 
 function persist(): void {
   trip = { ...trip, run };
-  save.trip = trip;
-  save.away = mode === 'village' || mode === 'book';
-  save.record = note(save.record, run);
+  save.trip = going ? trip : null;
+  save.away = mode === 'home' || mode === 'book';
   save.sound = !sound.muted;
   writeSave(save);
 }
@@ -72,11 +77,9 @@ function persist(): void {
 // ---------- the pages between the nights ----------
 const acts: Acts = {
   mute: mutes[1]!,
-  home: () => page('village'),
-  book: () => page('book'),
+  home: () => page('home'),
   back: () => page('lay'),
-  play: () => page(trip.choosing || trip.done ? 'year' : 'lay'),
-  again: () => turn(newTrip(), true),
+  rule: () => toast(RULE[YEAR.id].join('\n')),
   visit: (night) => {
     persist();
     const next = visit(trip, night);
@@ -118,18 +121,19 @@ function takeExtra(): void {
 function turn(next: Trip, draws = false): void {
   trip = next;
   run = trip.run;
+  setYear(trip.year, trip.tools);
   drawing = draws && !!trip.choosing;
   if (drawing) sound.rustle();
-  page(trip.choosing || trip.done ? 'year' : 'lay');
+  page(trip.choosing ? 'year' : 'lay');
 }
-function page(to: 'village' | 'book' | 'year' | 'lay'): void {
+function page(to: Page): void {
   took = null;
   picked = null;
   looking = null;
   el.panel.hidden = true;
   closeBag();
   el.chief.hidden = true;
-  document.querySelector('.finale')?.remove();
+  el.slip.hidden = true;
   clearSky();
   mode = to;
   persist();
@@ -176,7 +180,8 @@ function showChief(): void {
       render();
     } else {
       sound.tap();
-      if (mode === 'lay' && !callBlock(now) && left(now).includes(piece)) toast(waiting(now).includes(piece) ? '하룻밤에 셋까지 불러요' : `${NIGHTS[PIECES[piece]!.out]!.name}부터 부를 수 있어요`);
+      // That a piece is not out yet stands under the chief; only the fourth one needs a word.
+      if (mode === 'lay' && !callBlock(now) && waiting(now).includes(piece)) toast('하룻밤에 셋까지 불러요');
     }
     showChief();
   }, closeChief));
@@ -187,11 +192,65 @@ function closeChief(): void {
   sound.tap();
   render();
 }
+/** A year is picked: first what is being played is given up, if the player says so; then what comes along is chosen. */
+function pick(year: Year): void {
+  const untouched = !trip.night && trip.choosing && !trip.ahead && !trip.shaken.length;
+  sound.tap();
+  if (going && !untouched) {
+    el.slip.replaceChildren(askSheet(trip, year, () => bringFor(year), () => page(trip.choosing ? 'year' : 'lay')));
+    el.slip.hidden = false;
+  } else bringFor(year);
+}
+function bringFor(year: Year, bring: readonly Tool[] = save.profile.tools): void {
+  const { tools } = save.profile;
+  if (!tools.length) return enter(year, []);
+  el.slip.replaceChildren(bringSheet(year, tools, bring, (t) => {
+    sound.tap();
+    bringFor(year, bring.includes(t) ? bring.filter((x) => x !== t) : [...bring, t]);
+  }, () => enter(year, bring), closeSlip));
+  el.slip.hidden = false;
+}
+function closeSlip(): void {
+  el.slip.hidden = true;
+  sound.tap();
+}
+function enter(year: Year, bring: readonly Tool[]): void {
+  const next = beginYear(save.profile, year, newSeed(), bring);
+  if (!next) return;
+  going = true;
+  save.had = save.profile.found.length;
+  turn(next, true);
+}
 function paper(): void {
-  const make = mode === 'village' ? village(trip, save.record, acts) : mode === 'book' ? book(save.record, acts) : mode === 'year' ? calendar(trip, acts, drawing) : null;
+  const make = mode === 'home' ? home(save.profile, going ? trip : null, lap, save.fresh.length, { mute: mutes[1]!, pick, resume: () => page(trip.choosing ? 'year' : 'lay'), book: () => page('book'), lap: (to) => {
+    lap = to;
+    sound.tap();
+    render();
+  } })
+    : mode === 'book' ? book(save.profile, save.fresh, mutes[1]!, () => page(save.ended ? 'end' : 'home'), (id) => {
+      // It stays marked on this page; only the next visit finds it without its mark.
+      save.fresh = save.fresh.filter((x) => x !== id);
+      writeSave(save);
+    })
+    : mode === 'end' && save.ended ? ending(save.ended, save.profile, { book: () => page('book'), next: () => {
+      const done = save.ended!.year.id === YEAR_IDS.at(-1);
+      lap = save.profile.heavy && (save.ended!.year.lap || done) ? 1 : 0;
+      save.ended = null;
+      page('home');
+    } })
+    : mode === 'year' ? calendar(trip, acts, drawing) : null;
   el.page.hidden = !make;
   el.page.replaceChildren(...(make ? [make] : []));
   drawing = false;
+}
+/** Writes down what was found, and says it in a few words. */
+function learn(ids: readonly string[]): string {
+  if (!ids.length) return '';
+  save.profile = { ...save.profile, found: [...new Set([...save.profile.found, ...ids])] };
+  save.fresh = [...new Set([...save.fresh, ...ids])];
+  // The rarest first: ways and evolutions are worth more words than a tool.
+  const rank = (id: string): number => ['way', 'evolution', 'reaction', 'piece', 'year', 'tool', 'element'].indexOf(ENTRIES.find((e) => e.id === id)!.sort);
+  return `도감에 새로 적었어요: ${someOf([...ids].sort((a, b) => rank(a) - rank(b)).map((id) => ENTRIES.find((e) => e.id === id)!.name))}`;
 }
 
 // ---------- drawing ----------
@@ -256,8 +315,8 @@ function table(view: Run, ghostly: number | null = null): void {
     const slant = !side && y - x !== SIDE;
     const tight = crossing(x, y);
     const react = what && REACT[what];
-    const mark = h(`b.link.${side ? 'side' : 'flat'}.${react ? `${react.look}.${what}` : pack ? 'pack' : 'bells'}${linkWas.has(key) ? '' : '.new'}`, null,
-      pack ? h('i.paw', { svg: PAW }) : null, bell ? h('i.hurry', { svg: SIGNS.bell }) : null, react ? h('i', { svg: elIcon(react.look) }) : null, react && !tight ? h('span', null, react.word) : null);
+    const mark = h(`b.link.${side ? 'side' : 'flat'}.${what && what !== 'out' && what !== 'spark' && view.foe.gust ? '.gusty' : ''}.${react ? `${react.look}.${what}` : pack ? 'pack' : 'bells'}${linkWas.has(key) ? '' : '.new'}`, null,
+      pack ? h('i.paw', { svg: PAW }) : null, bell ? h('i.hurry', { svg: SIGNS.bell }) : null, react ? h('i', { svg: elIcon(react.look) }) : null, react && view.foe.gust && (what === 'blaze' || what === 'ice') ? h('i.more', { svg: elIcon('wind') }) : null, react && !tight ? h('span', null, react.word) : null);
     const [p, q] = [seat(x), seat(y)];
     mark.style.left = `${side ? (y % SIDE) * size.cw : slant ? (p.x + q.x) / 2 + (tight ? (y - x === 4 ? -15 : 15) : 0) : p.x}px`;
     mark.style.top = `${side ? p.y : Math.floor(y / SIDE) * size.cell}px`;
@@ -312,7 +371,10 @@ function hints(): void {
   const next = NIGHTS[trip.night + 1];
   const bag = inside(gone(trip), trip.tools);
   const waits = extraWaits(trip);
-  el.hints.replaceChildren(...(mode !== 'lay' ? [] : recipes(run, (next ?? NIGHTS[trip.night]!).size).flatMap((r) => {
+  // The sky has room for two over the roof. Those that stand already are named on the table too, so they come last.
+  const order = ['ready', 'near', 'on'];
+  const all = mode !== 'lay' ? [] : recipes(run, (next ?? NIGHTS[trip.night]!).size).sort((a, b) => order.indexOf(a.state) - order.indexOf(b.state));
+  el.hints.replaceChildren(...all.flatMap((r) => {
     const show = (sign: string, text: string, more = ''): HTMLElement => button(`hint${more}`, h('span', null, h('i', { svg: sign }), text), () => {
       picked = picked === 'evo' ? null : 'evo';
       looked = r.evo;
@@ -325,7 +387,7 @@ function hints(): void {
     if (r.state !== 'near' || (!next && !waits)) return [];
     const n = nearText(r, bag);
     return n.left ? [show(kindPicture(n.kind), n.text)] : [];
-  })));
+  }).slice(0, 2));
 }
 let looked: Evo = 'bonfire';
 
@@ -334,7 +396,7 @@ function render(): void {
   app.dataset.mode = mode;
   paper();
   const { foe } = run;
-  steps.replaceChildren(el.calendar, h('b', null, NIGHTS[trip.night]!.name), h('span', null, ...NIGHTS.map((_, i) => h(`i${i < trip.night || trip.done ? '.done' : i === trip.night ? '.now' : ''}`))));
+  steps.replaceChildren(el.calendar, h('b', null, NIGHTS[trip.night]!.name), h('span', null, ...NIGHTS.map((_, i) => h(`i${i < trip.night ? '.done' : i === trip.night ? '.now' : ''}`))));
   el.facts.replaceChildren(h('b', null, foe.name), ...sorts(foe));
   hints();
   if (mode === 'lay') gatherCrowd(foe);
@@ -358,19 +420,19 @@ function render(): void {
   go.disabled = !run.things.some((t) => t.tool && run.at[t.id] !== undefined);
   const taught = learnt();
   el.tip.classList.remove('name');
-  el.tip.textContent = mode === 'lay' ? tipOf(trip, taught, !save.record.years) : '';
+  el.tip.textContent = mode === 'lay' ? tipOf(trip, taught, novice()) : '';
   go.classList.toggle('call', taught);
   point(taught || mode !== 'lay' ? null : lesson());
   card();
 }
 /** What the hand teaches in the first nights of the first year. */
 function learnt(): boolean {
-  if (save.record.years) return false;
+  if (!novice()) return false;
   const on = run.things.filter((t) => t.tool && run.at[t.id] !== undefined);
   return trip.night === 0 ? on.length > 1 : trip.night === 1 ? on.some((t) => t.el === 'fire') : false;
 }
 function lesson(): [Element, Element] | null {
-  if (save.record.years || trip.night > 1) return null;
+  if (!novice() || trip.night > 1) return null;
   const from = run.things.find((t) => run.at[t.id] === undefined && (trip.night ? t.el === 'fire' && !t.tool : t.tool));
   const a = from && boxOf(from.id);
   const host = run.things.find((t) => t.tool && t.tool !== 'kite' && !t.el && run.at[t.id] !== undefined);
@@ -416,15 +478,13 @@ function card(): void {
     h('div.show.alone', { svg: picture(now.thing, now) }),
     h('div.words', null,
       h('div.head', null, h('b', null, now.evo ? EVO[now.evo] : nameOf(now.thing, now.ice)), pet && !now.ice ? h('small', null, `${pet}이에요`) : null),
-      ...tells(now).map((t) => h('p', null, t)),
+      ...tells(now, !!run.foe.gust && now.times > 1 && (now.thing.el === 'fire' || now.ice)).map((t) => h('p', null, t)),
       now.mates ? h('p', null, '똑같은 도구와 붙어서 커졌어요.') : null,
       h('div.undo', null, thing.tool && thing.el ? undo('기운 빼기', takeOut) : null, (thing.tool ? thing.lv : thing.elv) > 1 ? undo('둘로 나누기', split) : null)),
   );
 }
 function change(): void {
-  const known = save.record.book.length;
   persist();
-  if (save.record.book.length > known) toast(`${save.record.book.slice(known).map((k) => nameOf({ tool: k.split(' ')[1] as never, el: k.split(' ')[0] as never, lv: 1, elv: 1 })).join(', ')}, 책에 적었어요`);
   render();
 }
 
@@ -451,6 +511,10 @@ app.addEventListener('pointerdown', (e) => {
   }
   if (!el.chief.hidden) {
     if (!target.closest('.chiefview')) closeChief();
+    return;
+  }
+  if (!el.slip.hidden) {
+    if (!target.closest('.slip')) closeSlip();
     return;
   }
   if (!el.page.hidden) return;
@@ -640,22 +704,25 @@ function start(): void {
   sound.tap();
   fast.textContent = '빨리';
   skill.disabled = false;
-  if (!save.record.years && trip.night < 2) el.tip.textContent = '가까이 왔을 때 삽살개를 불러요';
+  if (novice() && trip.night < 2) el.tip.textContent = '가까이 왔을 때 삽살개를 불러요';
+  const rule = h('div.ruling', null, h('i', { svg: emblem(YEAR.id) }), h('span', null, h('b', null, RULE[YEAR.id][0]), h('small', null, RULE[YEAR.id][1])));
+  el.sky.append(rule);
+  window.setTimeout(() => rule.remove(), 2400);
   playFight(run, luck, skill, finish);
 }
 /** The search for what would have won, a little in every pause of the page. */
 let looking: object | null = null;
-function finish(result: Result, evos: Evo[]): void {
+function finish(result: Result): void {
   el.fx.replaceChildren();
   el.tip.textContent = '';
   sound.rate = pace.speed = 1;
-  save.record = { ...save.record, evos: [...new Set([...save.record.evos, ...evos])] };
-  save.profile = { ...save.profile, found: [...save.profile.found, ...discover(save.profile.found, { type: 'fight', year: trip.year, night: trip.night, run, result, called: pieces })] };
+  const news = learn(discover(save.profile.found, { type: 'fight', year: trip.year, night: trip.night, run, result, called: pieces }));
   const met = run;
   trip = fought({ ...trip, run }, result.won, pieces);
   took = new Map(tally(run, result).map((t) => [t.id, t]));
   el.panel.hidden = false;
-  if (result.won) return victory(result);
+  if (result.won) return victory(news);
+  el.tip.textContent = news;
   mode = 'lost';
   app.dataset.mode = mode;
   sound.lose();
@@ -664,14 +731,16 @@ function finish(result: Result, evos: Evo[]): void {
   // From here on it is the night's own crowd again.
   run = { ...run, foe: trip.run.foe };
   persist();
+  const rule = ruled(met, result, { luck, skillAt: result.skill?.at });
   const lack = lacking(met, result, { luck, skillAt: result.skill?.at });
   const first = h('h2.why', null, lackText(lack, result, run.things.some((t) => t.tool === lack.tool && run.at[t.id] === undefined)));
   const last = trip.night === NIGHTS.length - 1;
   const fate = h('p.fate', null, pieces.length ? `조각 ${pieces.length}개는 우두머리에게 돌아갔어요` : last ? takenText(taken(trip).length) : '');
   const second = h('p.why.wait', null, '다른 길이 있었는지 살펴보는 중');
+  const year = rule ? h('p.ruled', null, h('i', { svg: emblem(YEAR.id) }), h('span', null, ruledText(rule))) : null;
   const third = h('p.odds');
-  const more = extraWaits(trip) ? button('plain.more', h('span', null, h('i', { svg: POUCH }), '덤 하나 꺼내기'), takeExtra) : button('plain', '달력', () => page('year'));
-  el.panel.replaceChildren(first, second, third, ...(fate.textContent ? [fate] : []), h('div.pair', null, more, button('go', '다시 놓아 보기', () => page('lay'))));
+  const more = extraWaits(trip) ? button('plain.more', h('span', null, h('i', { svg: POUCH }), '덤 하나 빌리기'), takeExtra) : button('plain', '달력', () => page('year'));
+  el.panel.replaceChildren(first, ...(year ? [year] : []), second, third, ...(fate.textContent ? [fate] : []), h('div.pair', null, more, button('go', '다시 놓아 보기', () => page('lay'))));
   const mine = (looking = {});
   const search = judge({ ...trip, run }, met, luck, !!result.skill, pieces);
   const step = (): void => {
@@ -700,23 +769,27 @@ function expected(met: Run, result: Result): number {
   const chance = new Map(active(met).map((a) => [a.thing.id, a.crit / 100]));
   return log.beats.reduce((n, b) => n + (b.type === 'act' ? b.blows.filter((x) => x.n > 0).length * (chance.get(b.id) ?? 0) : 0), 0);
 }
-function victory(result: Result): void {
+function victory(news: string): void {
   if (!pieces.length) {
     sound.win();
     buzz([20, 40, 60]);
   }
   const last = trip.night === NIGHTS.length - 1;
-  const ways = waysOf(run, result);
   mode = 'won';
   app.dataset.mode = mode;
   table(run);
-  persist();
   const won = trip;
   // Won is won, even if the page is closed now.
-  if (!last) {
-    save.trip = goOn(won);
-    writeSave(save);
-  }
+  if (last) {
+    const end = endYear(save.profile, goOn(won))!;
+    learn(end.found);
+    save.profile = { ...end.profile, found: save.profile.found };
+    save.ended = { year: won.year, tool: end.tool, heavy: end.heavy, news: save.profile.found.length - save.had };
+    going = false;
+    save.met = false;
+    save.trip = null;
+  } else save.trip = goOn(won);
+  writeSave(save);
   const close = took ? [...took.values()].reduce((n, t) => n + t.crits, 0) : 0;
   if (pieces.length) {
     // The best moment of the night has the page for itself.
@@ -727,51 +800,15 @@ function victory(result: Result): void {
       el.sky.querySelector('.torn')?.classList.add('told');
     });
   }
-  fill(el.panel,
+  const loan = won.past[won.night]?.loan;
+  el.panel.replaceChildren(...[
     h('h2', null, last ? '한 해의 마지막 액을 쫓아냈어요!' : pieces.length ? '모두 쫓아내고 액땜까지 했어요!' : '모두 쫓아냈어요!'),
     pieces.length ? h('p.bits', null, ...pieces.map((p) => h('i', { svg: bitPicture(p) })), h('span', null, '떼어 냈어요')) : null,
-    close ? h('p.crits', null, `크리티컬 ${close}번`) : h('p.crits'),
-    button('go', last ? '새해 맞기' : '다음 밤으로', () => {
-      if (!last) return turn(goOn(won), true);
-      save.record = seal(save.record, ways);
-      trip = goOn(won);
-      save.profile = endYear(save.profile, trip)?.profile ?? save.profile;
-      run = trip.run;
-      el.panel.hidden = true;
-      took = null;
-      clearSky();
-      mode = 'end';
-      persist();
-      finale(ways, result);
-    }),
-  );
-}
-
-/** Children, without those that are not there. */
-const fill = (node: HTMLElement, ...children: (HTMLElement | null)[]): void => node.replaceChildren(...children.filter((c) => c !== null));
-/** The year is over: how it was won, and how the table grew. */
-function finale(ways: Way[], result: Result): void {
-  app.dataset.mode = 'end';
-  const grew = trip.past.map((s) => totals(s.after).many);
-  const top = Math.max(...grew);
-  const bought = result.shares.reduce((s, x) => s + x.bought, result.skill?.bought ?? 0);
-  const marks = ways.map((w) => stamp(w));
-  marks[0]!.classList.add('big');
-  const way = ways[0]!;
-  app.append(
-    h('div.finale', null,
-      h('i.kite', { svg: KITE }),
-      h('h1', null, '한 해를 넘겼어요'),
-      h('p', null, '집에 불이 환하게 켜졌어요'),
-      h('div.sealrow', null, h('i.house.lit', { svg: HOUSE }), h('i.by', { svg: dogFigure() }), ...marks),
-      h('p.how', null, way === 'time' ? '도구만으로 버텨 냈어요' : `마지막 밤, ${josa(wordOf(way), '을', '를')} 담은 도구가 가장 많이 때렸어요`),
-      ways.length > 1 ? h('p', null, `게다가 액을 ${sec(bought)}초나 붙잡았어요`) : null,
-      taken(trip).length ? h('p.ahead', null, h('i', { svg: boss(left(trip)) }), `조각 ${PIECES.length}개 중 ${taken(trip).length}개를 미리 액땜했어요`) : null,
-      h('div.grew', null, h('small', null, h('i', { svg: JOBS.hurt }), '여럿에게, 1초에'), h('div', null, ...grew.map((g, i) => h('span', null, h('b', null, num(g)), h('u', { style: `height:${Math.max(3, (52 * g) / top)}px` }), h('small', null, NIGHTS[i]!.name))))),
-      h('div.pair', null, button('plain', '달력 보기', () => page('year')), button('go', '마을로', () => page('village'))),
-    ),
-  );
-  sound.kite();
+    close ? h('p.crits', null, `크리티컬 ${close}번`) : null,
+    loan === undefined || last ? null : h('p.crits', null, `빌린 ${josa(wordOf(TOKENS[loan]!), '은', '는')} 아침에 돌아가요`),
+    news ? h('p.noted', null, news) : null,
+    button('go', last ? '새해 맞기' : '다음 밤으로', () => (last ? (sound.kite(), page('end')) : turn(goOn(won), true))),
+  ].filter((n) => n !== null));
 }
 
 let shape = '';
@@ -779,10 +816,10 @@ new ResizeObserver(() => {
   const now = `${app.clientWidth}x${app.clientHeight}`;
   if (now === shape) return;
   shape = now;
-  if (!['fight', 'won', 'lost', 'end'].includes(mode) && !drag) render();
+  if (!['fight', 'won', 'lost'].includes(mode) && !drag) render();
 }).observe(app);
 persist();
 render();
 
 // For the smoke test.
-Object.assign(window, { __year: { get fight() { return battle && { t: battle.t, skill: battle.result.skill, time: battle.result.time }; }, get luck() { return luck; }, get trip() { return trip; }, get record() { return save.record; }, get run() { return run; }, get mode() { return mode; }, get cell() { return size.cell; } } });
+Object.assign(window, { __year: { get fight() { return battle && { t: battle.t, skill: battle.result.skill, time: battle.result.time }; }, get luck() { return luck; }, get trip() { return trip; }, get profile() { return save.profile; }, get run() { return run; }, get mode() { return mode; }, get cell() { return size.cell; } } });

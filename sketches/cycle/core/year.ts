@@ -227,10 +227,10 @@ export function foeOn(year: Year, at: number, left: readonly number[], called: r
 
 /** What lies in the pouch when nothing has been opened yet: 24 pieces. */
 export const BAG: Readonly<Record<Kind, number>> = { arrow: 3, salt: 3, fan: 2, bell: 2, kite: 3, sieve: 0, bean: 0, fire: 3, water: 2, wind: 3, bolt: 3 };
-/** The tool that finishing a year opens, and what it replaces in the pouch. There are always 24 pieces. */
+/** The tool that finishing a year opens, and what it replaces in the pouch if it is brought along. There are always 24 pieces. */
 export const OPENS: Partial<Record<YearId, Tool>> = { rat: 'sieve', ox: 'bean' };
 export const SWAPS: Partial<Record<Tool, Partial<Record<Kind, number>>>> = { sieve: { sieve: 2, bell: -1, fan: -1 }, bean: { bean: 2, kite: -1, water: -1 } };
-/** What the pouch holds with these tools opened. */
+/** What the pouch holds when these tools are brought along. */
 export function bagOf(tools: readonly Tool[]): Record<Kind, number> {
   const out = { ...BAG };
   for (const t of tools) for (const [k, n] of Object.entries(SWAPS[t] ?? {})) out[k as Kind] += n;

@@ -35,6 +35,7 @@ export const el = {
   fx: h('div.fx'),
   bag: h('div.bagview', { hidden: true }),
   chief: h('div.chiefview', { hidden: true }),
+  slip: h('div.slipview', { hidden: true }),
   toast: h('div.toast', { hidden: true }),
   hand: h('i.hand', { svg: HAND, hidden: true }),
   pouch: POUCH,
@@ -51,8 +52,8 @@ export const size = { cw: 111, cell: 72, pic: 53 };
 export function measure(): void {
   const pad = getComputedStyle(app);
   const [tall, wide] = [app.clientHeight - parseFloat(pad.paddingTop) - parseFloat(pad.paddingBottom), app.clientWidth - parseFloat(pad.paddingLeft) - parseFloat(pad.paddingRight)];
-  // Everything but the table and the sky needs about 246 px; the sky gets 178.
-  size.cell = Math.max(66, Math.min(104, Math.floor((tall - 424) / SIDE)));
+  // Everything but the table and the sky needs about 256 px; the sky gets 178.
+  size.cell = Math.max(66, Math.min(104, Math.floor((tall - 434) / SIDE)));
   size.cw = Math.min(132, Math.floor((wide - 26) / SIDE));
   size.pic = Math.min(size.cell - 16, size.cw - 58);
   for (const [k, v] of [['cw', size.cw], ['ch', size.cell], ['pic', size.pic]] as const) app.style.setProperty(`--${k}`, `${v}px`);

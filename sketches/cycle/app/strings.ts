@@ -1,6 +1,6 @@
-import { CRIT, DOUSE, EVO, josa, NIGHTS, TOOLS, wordOf, type Active, type El, type Evo, type Hint, type Kind, type Lack, type Nature, type Pack, type Power, type Result, type Tool, type Trip, type Verdict, type Way, type Who } from '../core';
+import { CRIT, DOUSE, EVO, josa, NIGHTS, outBy, OPENS, SWAPS, TOOLS, wordOf, YEAR_IDS, YEARS, type Active, type Entry, type Evo, type Hint, type Kind, type Lack, type Nature, type Pack, type Power, type Result, type Ruled, type Tool, type Trip, type Verdict, type Who, type Year, type YearId } from '../core';
 import type { Job, Look } from './art';
-import { PIECES, SPEC } from './now';
+import { PIECES, YEAR } from './now';
 
 export const sec = (n: number): string => (n / 10).toFixed(1);
 /** A number for a plate: whole when it is big or whole, else one decimal. */
@@ -44,12 +44,13 @@ const DOES: Record<Tool, (n: number) => string> = {
 };
 export const DOES_KIND: Record<Kind, string> = { arrow: '앞 한 놈을 세게', salt: '넷에게 조금씩', fan: '모두 뒤로', bell: '옆을 도와요', kite: '지붕에서 막아요', sieve: '센 놈을 붙잡아요', bean: '안개와 껍질을 벗겨요', fire: '더 태워요', water: '늦춰요', wind: '더 자주요', bolt: '껍질을 깨요' };
 export const DOES_EVO: Record<Evo, string> = { bonfire: '쓰러지면 옆으로 불이 옮겨붙어요', whirl: '흩어진 무리를 한데 모아요', carry: '붙잡은 액을 아프게 날려 보내요', fine: '센 놈 셋을 한꺼번에 붙잡아요', porridge: '안개와 껍질을 모두 벗기고 늦춰요' };
-/** One to three short sentences on what a thing does as it stands. */
-export function tells(a: Active): string[] {
+/** One to three short sentences on what a thing does as it stands. `gusty`: the wind of the year makes it stronger. */
+export function tells(a: Active, gusty = false): string[] {
   const { tool, el } = a.thing;
   const out: string[] = [];
   if (tool) out.push(`${a.every ? `${sec(a.every)}초마다 ` : ''}${DOES[tool](a.n)}`);
   if (a.evo) out.push(`${DOES_EVO[a.evo]}.`);
+  if (gusty) out.push('올해는 바람이 세서 옆의 바람이 한 단계 더 도와요.');
   if (a.out) out.push('옆에 물이 있어서 불이 꺼졌어요.');
   else if (el === 'fire') out.push(tool ? `불이 붙어 ${a.extra} 더 태워요.` : '도구에 담으면 불을 붙여요.');
   else if (el === 'water') out.push(tool ? `${sec(a.extra)}초 ${a.ice ? '얼려요' : '늦춰요'}.` : '도구에 담으면 액을 늦춰요.');
@@ -76,14 +77,18 @@ export function pieceTells(piece: number, packs: readonly Pack[]): string {
   const [own, more] = packs as [Pack, Pack?];
   const trait = PIECES[piece]!.trait;
   if (more && (trait === 'swarm' || trait === 'tail')) return `조무래기 ${more.n}마리를 데려와요`;
+  if (more?.who === 'thick') return `덩치 ${more.n}마리를 데려와요`;
+  if (trait === 'lump') return '그저 아주 튼튼해요';
   return own.fog ? `안개 ${own.fog}겹` : own.shell ? `껍질 ${own.shell}겹` : PIECES[piece]!.gives.far ? '남들보다 빨리 와요' : own.burning ? `물에 ${DOUSE}배, 불은 안 통해요` : traits(own)[0]!.text;
 }
 /** What the chief loses with it, besides health. */
-export function pieceGives(piece: number): string {
-  const { gives } = PIECES[piece]!;
-  const what = gives.fog ? `안개 ${gives.fog}겹이 걷혀요` : gives.shell ? `껍질 ${gives.shell}겹이 벗겨져요` : gives.icy ? '물이 통해요' : gives.burning ? '불이 통해요' : gives.heavy ? '부채에 밀려요' : gives.far ? '걸음이 느려져요' : `조무래기가 ${gives.small ?? gives.tail}마리 줄어요`;
-  return `떼어 내면 ${SPEC.chief.name} 힘이 줄고, ${what}`;
+export function pieceGives(piece: number, id = YEAR.id): string {
+  const { gives } = YEARS[id].chief.pieces[piece]!;
+  const what = gives.fog ? `안개 ${gives.fog}겹이 걷혀요` : gives.shell ? `껍질 ${gives.shell}겹이 벗겨져요` : gives.icy ? '물이 통해요' : gives.burning ? '불이 통해요' : gives.heavy ? '부채에 밀려요' : gives.far ? '걸음이 느려져요' : gives.smallFar ? '조무래기 걸음이 느려져요' : gives.smallFog ? '조무래기의 안개가 걷혀요' : gives.more ? '혹만큼 힘이 더 줄어요' : gives.thick ? `덩치 ${gives.thick}마리가 안 와요` : `조무래기가 ${gives.small ?? gives.tail}마리 줄어요`;
+  return `떼어 내면 ${YEARS[id].chief.name} 힘이 줄고, ${what}`;
 }
+/** From which night on a piece can be called, or nothing if it is out by then. */
+export const laterText = (piece: number, night: number): string => (outBy(YEAR, night).includes(piece) ? '' : `${NIGHTS[PIECES[piece]!.out]!.name}부터`);
 export const countText = (off: number): string => `조각 ${PIECES.length}개 중 ${off}개 떼어 냄`;
 /** On a lost last night: how much was taken off before. */
 export const takenText = (off: number): string => off >= PIECES.length ? '' : off ? `조각 ${LEFT[PIECES.length]} 중 ${LEFT[off]}만 떼어 냈어요` : '떼어 낸 조각이 하나도 없었어요';
@@ -122,5 +127,50 @@ export function tipOf(trip: Trip, learnt: boolean, first: boolean): string {
   if (!first) return '';
   return [learnt ? '좋아요! 이제 싸워 봐요' : '소금도 상에 올려 보세요', learnt ? '힘이 남으면 조각을 불러 보세요' : '불을 도구에 담아 보세요', '부채는 모두를 밀어내요', '같은 도구끼리 붙으면 커져요', '방울은 때리는 도구 옆에 놓아요', ''][trip.night]!;
 }
-export const WAY: Record<Way, string> = { fire: '불로', water: '물로', wind: '바람으로', bolt: '벼락으로', time: '버텨서' };
-export const ELS: readonly El[] = ['fire', 'water', 'wind', 'bolt'];
+
+// ---------- the years ----------
+/** "쥐의 해", on the second lap "매운 쥐의 해". */
+export const yearName = ({ id, lap }: Year): string => `${lap ? '매운 ' : ''}${YEARS[id].name}`;
+/** What the rule of a year means for the table, in two short lines. */
+export const RULE: Record<YearId, readonly [string, string]> = {
+  rat: ['작은 액이 떼로 몰려와요', '여럿에게 닿는 도구가 좋아요'],
+  ox: ['크리티컬이 아니면 절반만 아파요', '조무래기만 빼고 모두 단단해요'],
+  tiger: ['돌풍을 타고 한꺼번에 와요', '불이나 물 옆의 바람이 더 세요'],
+};
+/** What a tool takes out of the pouch when it is brought along. */
+export function swapText(tool: Tool): string {
+  const all = Object.entries(SWAPS[tool] ?? {}) as [Kind, number][];
+  const out = all.filter(([, n]) => n < 0).map(([k, n]) => `${wordOf(k)} ${LEFT[-n]}`);
+  return `${josa(out.join(', '), '을', '를')} 빼고 ${wordOf(tool)} ${LEFT[all.find(([, n]) => n > 0)?.[1] ?? 0]}을 넣어요`;
+}
+/** What the rule of the year did to a lost fight. */
+export function ruledText(r: Ruled): string {
+  if (r.type === 'gust') return `${['', '첫', '두', '세'][r.gust]} 돌풍 ${r.n}마리 중 ${r.left}마리가 지붕에 닿았어요. 그때까지 도구는 ${r.acted}번 때렸어요`;
+  return `단단해서 ${r.hits}번 중 ${r.halved}번은 절반만 아팠어요${r.won ? '. 그것만 아니면 이겼어요' : ''}`;
+}
+/** What is written under an entry of the 도감 once it has been found. */
+export function foundText(e: Entry): string {
+  const [what, a, b] = e.id.split(' ') as [string, string, string?];
+  switch (e.sort) {
+    case 'tool':
+    case 'element': return DOES_KIND[a as Kind];
+    case 'reaction': return { blaze: '불 옆에 바람, 불이 커져요', spark: '벼락 옆에 물, 벼락이 세져요', ice: '물 옆에 바람, 액이 얼어요', out: '불 옆에 물, 불이 꺼져요' }[a]!;
+    case 'evolution': return DOES_EVO[a as Evo];
+    case 'piece': return pieceGives(Number(b), a as YearId).replace(/^떼어 내면 .* 힘이 줄고, /, '떼어 내면 ');
+    case 'year': return YEARS[a as YearId].rule;
+    case 'way': return what === 'bare' ? '섣달그믐 전에 조각을 모두 떼어 냈어요' : ({
+      'no-salt': '단오부터의 어느 밤을 소금 없이 이겼어요',
+      'no-wall': '부채도 연도 체도 없이 이겼어요',
+      'held-ox': '소의 해, 큰 놈을 연으로 붙잡고 이겼어요',
+      three: '한 밤에 조각 셋을 불러 이겼어요',
+      'quiet-dog': '섣달그믐에 삽살개 없이 이겼어요',
+      'two-evos': '달라진 도구 둘을 한 상에 차렸어요',
+      'small-table': '추석부터, 여섯 칸만 차리고 이겼어요',
+    } as Record<string, string>)[a]!;
+  }
+}
+/** What opened it, for a year or a tool that is still shut: "쥐의 해를 마치면 열려요". */
+export const openedBy = (id: YearId, lap: 0 | 1): string => `${josa(yearName({ id: YEAR_IDS[YEAR_IDS.indexOf(id) - 1]!, lap }), '을', '를')} 마치면 열려요`;
+export const openerOf = (tool: Tool): YearId | undefined => YEAR_IDS.find((y) => OPENS[y] === tool);
+/** "화살, 소금 외 3": the first two and how many more. */
+export const someOf = (names: readonly string[]): string => names.slice(0, 2).join(', ') + (names.length > 2 ? ` 외 ${names.length - 2}` : '');

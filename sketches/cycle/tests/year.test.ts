@@ -2,7 +2,7 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
-  active, allPieces, BAG, begin, bossOf, CALL, call, callBlock, called, canVisit, choose, combine, dice, extraWaits, facing, fight, foeOn, fought, goOn, gone, HAND, hands, inside, judge, KINDS, layOut, lacking, left, newRecord, NIGHTS, note, odds, offer, openExtra, outBy, piecesOf, place, recipes, RELIEF, scatter, seal, Search, shake, startYear, stockOf, taken, tokensOf, tonight, visit, waiting, YEAR_IDS, YEARS, type Kind, type Trip, type Verdict, type Year,
+  active, allPieces, BAG, begin, bossOf, CALL, call, callBlock, called, canVisit, choose, combine, dice, extraWaits, facing, fight, foeOn, fought, goOn, gone, HAND, hands, inside, judge, KINDS, layOut, lacking, left, NIGHTS, odds, offer, openExtra, outBy, piecesOf, place, recipes, RELIEF, scatter, Search, shake, startYear, stockOf, taken, tokensOf, tonight, visit, waiting, YEAR_IDS, YEARS, type Kind, type Trip, type Verdict, type Year,
 } from '../core';
 
 const TOKENS = tokensOf([]);
@@ -333,13 +333,6 @@ describe('what the player is told', () => {
     expect(recipes(table, 1).find((r) => r.evo === 'bonfire')).toMatchObject({ state: 'near', by: ['arrow'] });
     expect(recipes({ ...table, things: [...table.things, { id: 4, tool: 'arrow', lv: 1, elv: 1 }] }, 1)[0]!.state).toBe('ready');
     expect(recipes(table, 1).find((r) => r.evo === 'whirl')!.state).toBe('far');
-  });
-  it('the book and the seals keep what was done', () => {
-    const run = { ...startYear(1).run, things: [{ id: 1, tool: 'arrow' as const, lv: 1, el: 'fire' as const, elv: 1 }] };
-    const r = note(newRecord(), run);
-    expect(r.book).toEqual(['fire arrow']);
-    expect(note(r, run)).toBe(r);
-    expect(seal(seal(r, ['fire']), ['fire', 'time'])).toMatchObject({ seals: ['fire', 'time'], years: 2 });
   });
 });
 

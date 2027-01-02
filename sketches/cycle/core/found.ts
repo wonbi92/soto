@@ -2,7 +2,7 @@ import { active, links } from './board';
 import { EL_KINDS, EVO_LIST, EVOS, TOOL_KINDS } from './specs';
 import { EL, EVO, wordOf } from './names';
 import type { El, Evo, Reaction, Result, Run, Tool } from './types';
-import { LAST_NIGHT, OPENS, piecesOf, YEAR_IDS, YEARS, type Year, type YearId } from './year';
+import { LAST_NIGHT, NIGHTS, OPENS, piecesOf, YEAR_IDS, YEARS, type Year, type YearId } from './year';
 
 /** The sorts of entries in the 도감, in the order of its pages. */
 export type Sort = 'tool' | 'element' | 'reaction' | 'evolution' | 'piece' | 'year' | 'way';
@@ -49,7 +49,7 @@ export const ENTRIES: readonly Entry[] = [
   ...EL_KINDS.map((e): Entry => ({ id: `element ${e}`, sort: 'element', name: EL[e], hint: '주머니에서 꺼내 상에' })),
   ...(Object.keys(REACTIONS) as Reaction[]).map((r): Entry => ({ id: `reaction ${r}`, sort: 'reaction', name: REACTIONS[r].name, hint: `${EL[REACTIONS[r].of[0]]} 옆에 ?` })),
   ...EVO_LIST.map((e): Entry => ({ id: `evolution ${e}`, sort: 'evolution', name: EVO[e], hint: `큰 ${wordOf(EVOS[e].tool)} + ?, 옆에 ${wordOf(EVOS[e].beside)}` })),
-  ...YEAR_IDS.flatMap((y) => YEARS[y].chief.pieces.map((p, i): Entry => ({ id: pieceId(y, i), sort: 'piece', name: `${YEARS[y].chief.name}의 ${p.name}`, hint: `${YEARS[y].name}, ? 조각` }))),
+  ...YEAR_IDS.flatMap((y) => YEARS[y].chief.pieces.map((p, i): Entry => ({ id: pieceId(y, i), sort: 'piece', name: `${YEARS[y].chief.name}의 ${p.name}`, hint: `${NIGHTS[p.out]!.name}부터, ? 조각` }))),
   ...YEAR_IDS.map((y): Entry => ({ id: `year ${y}`, sort: 'year', name: YEARS[y].name, hint: `${YEARS[y].name}, ?를 쫓아내면` })),
   ...WAYS_.map(({ id, name, hint }): Entry => ({ id: `way ${id}`, sort: 'way', name, hint })),
   ...YEAR_IDS.map((y): Entry => ({ id: bare(y), sort: 'way', name: `빈손으로 온 ${YEARS[y].chief.name}`, hint: `${YEARS[y].name}, 섣달그믐 전에 조각을 ?` })),

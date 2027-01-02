@@ -1,5 +1,5 @@
 /**
- * The measurements of the README, for one year. `sim.ts [part ...]`; parts: players, calls, last, build, open, relief, saves, length, heavy. Without one, all of them.
+ * The measurements of the README, for one year. `sim.ts [part ...]`; parts: players, calls, last, build, open, loadout, relief, saves, length, heavy. Without one, all of them.
  * SIM_YEAR=rat|ox|tiger (the first if nothing is said), SIM_SCALE=0.1 for a quick look, SIM_TOOLS=sieve,bean for other opened tools than those a player has who comes to the year for the first time.
  * Who the players are stands in players.ts.
  */
@@ -110,6 +110,19 @@ if (wanted('open')) {
       const l = all.flatMap((y) => y.slice(1));
       const on = (t: Tool): string => pct(l.filter((n) => n.plan.some((c) => c?.tool === t)).length, l.length);
       console.log(`${who}, ${tools.map(wordOf).join(' and ') || 'nothing'}: ${ended(all)}${tools.length ? `; on the table ${tools.map((t) => `${wordOf(t)} ${on(t)}`).join(', ')}` : ''}`);
+    }
+  }
+}
+if (wanted('loadout')) {
+  console.log('\n# What the player brings along: the same years with each choice of opened tools');
+  for (const [who, n] of [['middling', 1000], ['careful', 400]] as [Who, number][]) {
+    const base = await years(who, { tools: [] }, n);
+    for (const tools of [[], ['sieve'], ['bean'], ['sieve', 'bean']] as Tool[][]) {
+      const all = await years(who, { tools }, n);
+      // The same seeds, so the two can be told apart better than by their shares alone: years that only one of them finishes.
+      const [more, less] = [all.filter((y, i) => finished(y) && !finished(base[i]!)).length, all.filter((y, i) => !finished(y) && finished(base[i]!)).length];
+      const error = (100 * Math.sqrt(Math.max(0, more + less - (more - less) ** 2 / all.length))) / all.length;
+      console.log(`${who}, ${tools.map(wordOf).join(' and ') || 'nothing'}: ${ended(all)}${tools.length ? `; against nothing ${((100 * (more - less)) / all.length).toFixed(1)} points, standard error ${error.toFixed(1)}` : ''}`);
     }
   }
 }

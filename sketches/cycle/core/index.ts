@@ -8,7 +8,6 @@ export * from './draw';
 export * from './solve';
 export * from './totals';
 export * from './trip';
-export * from './record';
 export * from './recipes';
 export * from './why';
 export * from './found';

@@ -5,7 +5,7 @@ import { OPENS, YEAR_IDS, type Year, type YearId } from './year';
 
 /** What lasts from year to year. Plain JSON. Nothing in it makes anything stronger: it only says what may be met. */
 export interface Profile {
-  /** Tools that have been opened and lie in the pouch of every new year. */
+  /** Tools that have been opened. Before a year begins the player chooses which of them come along. */
   tools: Tool[];
   /** Entries of the 도감 that have been found (see found.ts). */
   found: string[];
@@ -27,13 +27,19 @@ export function isOpen(profile: Profile, { id, lap }: Year): boolean {
 export const openYears = (profile: Profile): Year[] => ([0, 1] as const).flatMap((lap) => YEAR_IDS.map((id) => ({ id, lap }))).filter((y) => isOpen(profile, y));
 /** The next one that has not been finished yet, or null when there is none. */
 export const nextYear = (profile: Profile): Year | null => openYears(profile).find(({ id, lap }) => !(lap ? profile.finishedHeavy : profile.finished).includes(id)) ?? null;
-/** Begins a year, or null if it is still locked. */
-export const beginYear = (profile: Profile, year: Year, seed: number): Trip | null => (isOpen(profile, year) ? startYear(seed, year, profile.tools) : null);
+/**
+ * Begins a year, or null if it is still locked or something is to come along that has not been opened.
+ * `bring`: the opened tools that the player takes along, all of them if nothing is said. Only these change what lies in the pouch, so that opening a tool never takes the old pouch away.
+ */
+export function beginYear(profile: Profile, year: Year, seed: number, bring: readonly Tool[] = profile.tools): Trip | null {
+  if (!isOpen(profile, year) || bring.some((t) => !profile.tools.includes(t))) return null;
+  return startYear(seed, year, profile.tools.filter((t) => bring.includes(t)));
+}
 
 /** What finishing a year brought. */
 export interface Ending {
   profile: Profile;
-  /** The tool that is in the pouch from now on, if this opened one. */
+  /** The tool that can come along from now on, if this opened one. */
   tool: Tool | null;
   /** The second lap opened just now. */
   heavy: boolean;
